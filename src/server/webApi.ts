@@ -1758,6 +1758,101 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     return jsonResponse({ ok: true });
   }
 
+  if (method === 'POST' && pathname === '/api/admin/classes/bulk-status') {
+    const authRes = await requireAdmin();
+    if (authRes instanceof Response) return authRes;
+    const { classIds, isActive } = await readJsonBody<{
+      classIds?: string[];
+      isActive?: boolean;
+    }>(req);
+    const uniqueIds = Array.from(
+      new Set(
+        (Array.isArray(classIds) ? classIds : [])
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim()),
+      ),
+    );
+    if (uniqueIds.length === 0) {
+      return jsonResponse({ error: 'Pilih minimal satu kelas terlebih dahulu.' }, 400);
+    }
+    const nextActive = isActive === false ? 0 : 1;
+    await db.batch(
+      uniqueIds.map((cid) => ({
+        sql: 'UPDATE classes SET is_active = ? WHERE id = ?',
+        params: [nextActive, cid],
+      })),
+    );
+    return jsonResponse({ ok: true, updatedCount: uniqueIds.length, isActive: Boolean(nextActive) });
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/classes/bulk-delete') {
+    const authRes = await requireAdmin();
+    if (authRes instanceof Response) return authRes;
+    const { classIds } = await readJsonBody<{ classIds?: string[] }>(req);
+    const uniqueIds = Array.from(
+      new Set(
+        (Array.isArray(classIds) ? classIds : [])
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim()),
+      ),
+    );
+    if (uniqueIds.length === 0) {
+      return jsonResponse({ error: 'Pilih minimal satu kelas terlebih dahulu.' }, 400);
+    }
+
+    const placeholders = uniqueIds.map(() => '?').join(', ');
+    const usageRows = await db.all<{ id: string; name: string; stu_count: number }>(
+      `SELECT c.id, c.name, COUNT(s.id) AS stu_count
+       FROM classes c
+       LEFT JOIN students s ON s.class_id = c.id
+       WHERE c.id IN (${placeholders})
+       GROUP BY c.id, c.name`,
+      ...uniqueIds,
+    );
+
+    const blocked = usageRows.filter((r) => Number(r.stu_count) > 0);
+    if (blocked.length > 0) {
+      const names = blocked.map((b) => `${b.name} (${b.stu_count} santri)`).join(', ');
+      return jsonResponse(
+        {
+          error: `Kelas berikut masih memiliki santri sehingga tidak dapat dihapus: ${names}. Pindahkan/hapus santri terlebih dahulu atau nonaktifkan kelas.`,
+        },
+        409,
+      );
+    }
+
+    const subUsageRows = await db.all<{ id: string; name: string; sub_count: number }>(
+      `SELECT c.id, c.name, COUNT(ts.id) AS sub_count
+       FROM classes c
+       LEFT JOIN task_submissions ts ON ts.class_id = c.id
+       WHERE c.id IN (${placeholders})
+       GROUP BY c.id, c.name`,
+      ...uniqueIds,
+    );
+    const subBlocked = subUsageRows.filter((r) => Number(r.sub_count) > 0);
+    if (subBlocked.length > 0) {
+      const names = subBlocked.map((b) => b.name).join(', ');
+      return jsonResponse(
+        {
+          error: `Kelas ${names} masih tercatat dalam riwayat pengumpulan tugas sehingga sebaiknya dinonaktifkan saja.`,
+        },
+        409,
+      );
+    }
+
+    const stmts: BatchStatement[] = [];
+    for (const cid of uniqueIds) {
+      stmts.push({ sql: 'DELETE FROM task_class_assignments WHERE class_id = ?', params: [cid] });
+      stmts.push({ sql: 'DELETE FROM classes WHERE id = ?', params: [cid] });
+    }
+    await db.batch(stmts);
+
+    const active = await getActivePeriod(db);
+    if (active) await recalculateAllForPeriod(db, active.id);
+
+    return jsonResponse({ ok: true, deletedCount: uniqueIds.length });
+  }
+
   if (method === 'DELETE' && classIdMatch) {
     const authRes = await requireAdmin();
     if (authRes instanceof Response) return authRes;
@@ -2294,18 +2389,39 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       .sort((a, b) => a.dayNumber - b.dayNumber || a.taskDate.localeCompare(b.taskDate));
   };
 
+  const addDaysIso = (baseIsoDate: string, offsetDays: number): string => {
+    const date = new Date(`${baseIsoDate}T00:00:00Z`);
+    if (Number.isNaN(date.getTime())) return baseIsoDate;
+    date.setUTCDate(date.getUTCDate() + Math.max(0, Math.floor(offsetDays)));
+    return date.toISOString().slice(0, 10);
+  };
+
   const resolveTaskDeadline = (
     entryDate: string,
     rawDeadline: string | undefined,
     fallbackDate: string | undefined,
     entryCount: number,
+    deadlineOffsetDays?: number,
+    deadlineTime?: string,
   ): string => {
+    const cleanTimeInput = String(deadlineTime || '').trim();
+    const explicitTimeMatch = cleanTimeInput.match(/^(\d{2}:\d{2})(?::(\d{2}))?$/);
     const trimmed = String(rawDeadline || '').trim();
+    const rawTimeMatch = trimmed.match(/(?:T|^)(\d{2}:\d{2})(?::(\d{2}))?/);
+    const timePart = explicitTimeMatch
+      ? `${explicitTimeMatch[1]}:${explicitTimeMatch[2] || '00'}`
+      : rawTimeMatch
+        ? `${rawTimeMatch[1]}:${rawTimeMatch[2] || '00'}`
+        : '21:00:00';
+
+    if (typeof deadlineOffsetDays === 'number' && Number.isFinite(deadlineOffsetDays)) {
+      const safeOffset = Math.max(0, Math.min(90, Math.floor(deadlineOffsetDays)));
+      return `${addDaysIso(entryDate, safeOffset)}T${timePart}`;
+    }
+
     if (entryCount === 1 && trimmed.includes('T') && entryDate === fallbackDate) {
       return trimmed.length === 16 ? `${trimmed}:00` : trimmed;
     }
-    const timeMatch = trimmed.match(/(?:T|^)(\d{2}:\d{2})(?::(\d{2}))?/);
-    const timePart = timeMatch ? `${timeMatch[1]}:${timeMatch[2] || '00'}` : '21:00:00';
     return `${entryDate}T${timePart}`;
   };
 
@@ -2323,6 +2439,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       targetUnit,
       submissionMethod,
       deadline,
+      deadlineOffsetDays,
+      deadlineTime,
       requiresVerification,
       isActive,
       sortOrder,
@@ -2340,6 +2458,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       targetUnit?: string;
       submissionMethod?: string;
       deadline?: string;
+      deadlineOffsetDays?: number;
+      deadlineTime?: string;
       requiresVerification?: boolean;
       isActive?: boolean;
       sortOrder?: number;
@@ -2389,6 +2509,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
         deadline,
         taskDate,
         scheduleEntries.length,
+        deadlineOffsetDays,
+        deadlineTime,
       );
 
       stmts.push({
@@ -2600,6 +2722,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       targetUnit,
       submissionMethod,
       deadline,
+      deadlineOffsetDays,
+      deadlineTime,
       requiresVerification,
       isActive,
       sortOrder,
@@ -2617,6 +2741,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       targetUnit?: string;
       submissionMethod?: string;
       deadline?: string;
+      deadlineOffsetDays?: number;
+      deadlineTime?: string;
       requiresVerification?: boolean;
       isActive?: boolean;
       sortOrder?: number;
@@ -2678,7 +2804,14 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
           cleanMinTarget,
           cleanTargetUnit,
           subMethod,
-          resolveTaskDeadline(entry.taskDate, deadline, safeDate, scheduleEntries.length),
+          resolveTaskDeadline(
+            entry.taskDate,
+            deadline,
+            safeDate,
+            scheduleEntries.length,
+            deadlineOffsetDays,
+            deadlineTime,
+          ),
           cleanRequiresVerification,
           cleanIsActive,
           cleanSortOrder,
@@ -2771,7 +2904,14 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
             cleanMinTarget,
             cleanTargetUnit,
             subMethod,
-            resolveTaskDeadline(entry.taskDate, deadline, safeDate, scheduleEntries.length),
+            resolveTaskDeadline(
+              entry.taskDate,
+              deadline,
+              safeDate,
+              scheduleEntries.length,
+              deadlineOffsetDays,
+              deadlineTime,
+            ),
             cleanRequiresVerification,
             cleanIsActive,
             cleanSortOrder,

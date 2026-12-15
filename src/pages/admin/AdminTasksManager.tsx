@@ -60,6 +60,13 @@ function formatShortDateId(isoDate: string): string {
   return `${day} ${monthName}`;
 }
 
+function addDaysIso(baseIsoDate: string, offsetDays: number): string {
+  const date = new Date(`${baseIsoDate}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return baseIsoDate;
+  date.setUTCDate(date.getUTCDate() + Math.max(0, Math.floor(offsetDays)));
+  return date.toISOString().slice(0, 10);
+}
+
 function buildPeriodDayOptions(period?: HolidayPeriod): PeriodDayOption[] {
   if (!period?.startDate || !period?.endDate) return [];
   const start = new Date(`${period.startDate}T00:00:00Z`);
@@ -118,7 +125,7 @@ export function TasksSection({
   const [minTarget, setMinTarget] = useState(1);
   const [targetUnit, setTargetUnit] = useState('Halaman');
   const [submissionMethod, setSubmissionMethod] = useState<SubmissionMethod>('checklist');
-  const [deadline, setDeadline] = useState('');
+  const [deadlineOffsetDays, setDeadlineOffsetDays] = useState(0);
   const [deadlineTime, setDeadlineTime] = useState('21:00');
   const [requiresVerification, setRequiresVerification] = useState(false);
   const [isActive, setIsActive] = useState(true);
@@ -225,7 +232,7 @@ export function TasksSection({
     setMinTarget(1);
     setTargetUnit('Halaman');
     setSubmissionMethod('checklist');
-    setDeadline(`${baseDate}T21:00`);
+    setDeadlineOffsetDays(0);
     setDeadlineTime('21:00');
     setRequiresVerification(false);
     setIsActive(true);
@@ -240,6 +247,12 @@ export function TasksSection({
     const lastDayNum = periodDays[periodDays.length - 1]?.dayNumber || t.dayNumber;
     const dlSlice = t.deadline.slice(0, 16);
     const timePart = dlSlice.includes('T') ? dlSlice.split('T')[1]?.slice(0, 5) || '21:00' : '21:00';
+    const taskMs = Date.parse(`${t.taskDate}T00:00:00Z`);
+    const dlMs = Date.parse(`${t.deadline.slice(0, 10)}T00:00:00Z`);
+    const computedOffset =
+      !Number.isNaN(taskMs) && !Number.isNaN(dlMs)
+        ? Math.max(0, Math.round((dlMs - taskMs) / 86400000))
+        : 0;
     setEditingTask(t);
     setTitle(t.title);
     setInstructions(t.instructions);
@@ -253,7 +266,7 @@ export function TasksSection({
     setMinTarget(t.minTarget);
     setTargetUnit(t.targetUnit);
     setSubmissionMethod(t.submissionMethod);
-    setDeadline(dlSlice);
+    setDeadlineOffsetDays(computedOffset);
     setDeadlineTime(timePart);
     setRequiresVerification(t.requiresVerification);
     setIsActive(t.isActive);
@@ -285,8 +298,6 @@ export function TasksSection({
         if (matched) {
           setDayNumber(matched.dayNumber);
           setTaskDate(matched.taskDate);
-          const timePart = deadline.includes('T') ? deadline.split('T')[1]?.slice(0, 5) || deadlineTime : deadlineTime;
-          setDeadline(`${matched.taskDate}T${timePart}`);
         }
       }
       return next;
@@ -310,10 +321,9 @@ export function TasksSection({
         .map((s) => s.trim())
         .filter(Boolean);
       const primaryEntry = effectiveScheduleEntries[0];
-      const computedDeadline =
-        effectiveScheduleEntries.length > 1
-          ? `${primaryEntry.taskDate}T${deadlineTime || '21:00'}`
-          : deadline || `${primaryEntry.taskDate}T21:00`;
+      const safeOffset = Math.max(0, Math.min(60, Math.floor(Number(deadlineOffsetDays || 0))));
+      const safeTime = deadlineTime || '21:00';
+      const computedDeadline = `${addDaysIso(primaryEntry.taskDate, safeOffset)}T${safeTime}`;
 
       const payload = {
         periodId,
@@ -327,6 +337,8 @@ export function TasksSection({
         targetUnit,
         submissionMethod,
         deadline: computedDeadline,
+        deadlineOffsetDays: safeOffset,
+        deadlineTime: safeTime,
         requiresVerification,
         isActive,
         sortOrder,
@@ -555,8 +567,9 @@ export function TasksSection({
                 <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
                   <div>
                     <p className="text-xs font-mono-num text-[#163B64]/75">
-                      Hari ke-{t.dayNumber} · {t.taskDate} · Target {t.minTarget} {t.targetUnit} ·{' '}
-                      {METHOD_NAMES[t.submissionMethod]} · {t.isActive ? 'Aktif' : 'Nonaktif'}
+                      Hari ke-{t.dayNumber} · {t.taskDate} · Batas {t.deadline.replace('T', ' ').slice(0, 16)} · Target{' '}
+                      {t.minTarget} {t.targetUnit} · {METHOD_NAMES[t.submissionMethod]} ·{' '}
+                      {t.isActive ? 'Aktif' : 'Nonaktif'}
                     </p>
                     <h3 className="text-base sm:text-lg font-bold text-[#0B1F3A] mt-0.5">{t.title}</h3>
                     <p className="text-xs sm:text-sm text-[#163B64]/80 mt-1">{t.instructions}</p>
@@ -900,7 +913,7 @@ export function TasksSection({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">6. Metode Pengumpulan</label>
               <select
@@ -916,35 +929,6 @@ export function TasksSection({
               </select>
             </div>
             <div>
-              {effectiveScheduleEntries.length > 1 ? (
-                <>
-                  <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">
-                    7. Jam Deadline Harian
-                  </label>
-                  <input
-                    type="time"
-                    required
-                    value={deadlineTime}
-                    onChange={(e) => setDeadlineTime(e.target.value)}
-                    className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm font-mono-num"
-                  />
-                </>
-              ) : (
-                <>
-                  <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">
-                    7. Deadline
-                  </label>
-                  <input
-                    type="datetime-local"
-                    required
-                    value={deadline}
-                    onChange={(e) => setDeadline(e.target.value)}
-                    className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm"
-                  />
-                </>
-              )}
-            </div>
-            <div>
               <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">8. Urutan Tugas</label>
               <input
                 type="number"
@@ -954,6 +938,88 @@ export function TasksSection({
                 className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm font-mono-num"
               />
             </div>
+          </div>
+
+          {/* 7. Kelonggaran Batas Hari & Jam Pengumpulan */}
+          <div className="p-4 rounded-xl bg-[#F4F7FB] border border-[#0B1F3A]/10 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#0B1F3A]">
+                7. Batas Pengumpulan & Kelonggaran Hari
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[0, 1, 2, 3, 7].map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => setDeadlineOffsetDays(opt)}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                      deadlineOffsetDays === opt
+                        ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                        : 'bg-white text-[#163B64] border-[#0B1F3A]/15 hover:bg-white/80'
+                    }`}
+                  >
+                    {opt === 0 ? 'Hari H (0 hari)' : `+${opt} Hari`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#163B64] mb-1">
+                  Kelonggaran Batas Pengumpulan (Hari setelah tanggal tugas)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    max={60}
+                    required
+                    value={deadlineOffsetDays}
+                    onChange={(e) => setDeadlineOffsetDays(Math.max(0, Number(e.target.value || 0)))}
+                    className="w-24 h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm font-mono-num bg-white"
+                  />
+                  <span className="text-xs text-[#163B64]">
+                    hari setelah hari pelaksanaan
+                  </span>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#163B64] mb-1">
+                  Pada Jam Berapa
+                </label>
+                <input
+                  type="time"
+                  required
+                  value={deadlineTime}
+                  onChange={(e) => setDeadlineTime(e.target.value)}
+                  className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm font-mono-num bg-white"
+                />
+              </div>
+            </div>
+
+            {effectiveScheduleEntries.length > 0 && (
+              <p className="text-[11px] text-[#163B64]/85 bg-white rounded-lg px-3 py-2 border border-[#0B1F3A]/10">
+                Contoh batas pengumpulan:{' '}
+                <strong className="text-[#0B1F3A] font-mono-num">
+                  Tugas {formatShortDateId(effectiveScheduleEntries[0].taskDate)} → maksimal{' '}
+                  {formatShortDateId(
+                    addDaysIso(effectiveScheduleEntries[0].taskDate, deadlineOffsetDays),
+                  )}{' '}
+                  pukul {deadlineTime || '21:00'}
+                </strong>
+                {effectiveScheduleEntries.length > 1 && (
+                  <span className="font-mono-num">
+                    {' '}
+                    · Tugas {formatShortDateId(effectiveScheduleEntries[1].taskDate)} → maksimal{' '}
+                    {formatShortDateId(
+                      addDaysIso(effectiveScheduleEntries[1].taskDate, deadlineOffsetDays),
+                    )}{' '}
+                    pukul {deadlineTime || '21:00'}
+                  </span>
+                )}
+              </p>
+            )}
           </div>
 
           {/* 9. Kelas Penerima */}

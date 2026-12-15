@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Calendar,
   CheckSquare,
   Copy,
   Edit3,
@@ -27,6 +28,60 @@ const METHOD_NAMES: Record<SubmissionMethod, string> = {
   text: 'Input Teks',
 };
 
+type ScheduleMode = 'specific' | 'range' | 'daily';
+
+interface PeriodDayOption {
+  dayNumber: number;
+  taskDate: string;
+  shortDate: string;
+}
+
+const MONTH_SHORT_ID = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+];
+
+function formatShortDateId(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  const day = Number(parts[2]);
+  const monthIdx = Number(parts[1]) - 1;
+  const monthName = MONTH_SHORT_ID[monthIdx] || parts[1];
+  return `${day} ${monthName}`;
+}
+
+function buildPeriodDayOptions(period?: HolidayPeriod): PeriodDayOption[] {
+  if (!period?.startDate || !period?.endDate) return [];
+  const start = new Date(`${period.startDate}T00:00:00Z`);
+  const end = new Date(`${period.endDate}T00:00:00Z`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return [];
+
+  const options: PeriodDayOption[] = [];
+  const cursor = new Date(start);
+  let idx = 1;
+  while (cursor <= end && idx <= 90) {
+    const taskDate = cursor.toISOString().slice(0, 10);
+    options.push({
+      dayNumber: idx,
+      taskDate,
+      shortDate: formatShortDateId(taskDate),
+    });
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    idx += 1;
+  }
+  return options;
+}
+
 export function TasksSection({
   periods,
   classes,
@@ -39,6 +94,7 @@ export function TasksSection({
   const { showToast } = useToast();
   const [periodId, setPeriodId] = useState(activePeriodId || periods[0]?.id || '');
   const [filterClassId, setFilterClassId] = useState('');
+  const [filterDayNumber, setFilterDayNumber] = useState('');
   const [tasks, setTasks] = useState<HolidayTask[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -54,10 +110,16 @@ export function TasksSection({
   const [instructions, setInstructions] = useState('');
   const [dayNumber, setDayNumber] = useState(1);
   const [taskDate, setTaskDate] = useState('');
+  const [scheduleMode, setScheduleMode] = useState<ScheduleMode>('specific');
+  const [selectedScheduleDates, setSelectedScheduleDates] = useState<string[]>([]);
+  const [rangeStartDay, setRangeStartDay] = useState(1);
+  const [rangeEndDay, setRangeEndDay] = useState(1);
+  const [syncExistingSameTitle, setSyncExistingSameTitle] = useState(true);
   const [minTarget, setMinTarget] = useState(1);
   const [targetUnit, setTargetUnit] = useState('Halaman');
   const [submissionMethod, setSubmissionMethod] = useState<SubmissionMethod>('checklist');
   const [deadline, setDeadline] = useState('');
+  const [deadlineTime, setDeadlineTime] = useState('21:00');
   const [requiresVerification, setRequiresVerification] = useState(false);
   const [isActive, setIsActive] = useState(true);
   const [sortOrder, setSortOrder] = useState(1);
@@ -69,6 +131,52 @@ export function TasksSection({
 
   // Quick class-assignment modal state
   const [modalClassIds, setModalClassIds] = useState<string[]>([]);
+
+  const selectedPeriod = useMemo(
+    () => periods.find((p) => p.id === periodId),
+    [periods, periodId],
+  );
+  const periodDays = useMemo(() => buildPeriodDayOptions(selectedPeriod), [selectedPeriod]);
+
+  const effectiveScheduleEntries = useMemo(() => {
+    if (periodDays.length === 0) {
+      return taskDate ? [{ dayNumber: Math.max(1, dayNumber), taskDate }] : [];
+    }
+    if (scheduleMode === 'daily') {
+      return periodDays.map((d) => ({ dayNumber: d.dayNumber, taskDate: d.taskDate }));
+    }
+    if (scheduleMode === 'range') {
+      const minD = Math.min(rangeStartDay, rangeEndDay);
+      const maxD = Math.max(rangeStartDay, rangeEndDay);
+      return periodDays
+        .filter((d) => d.dayNumber >= minD && d.dayNumber <= maxD)
+        .map((d) => ({ dayNumber: d.dayNumber, taskDate: d.taskDate }));
+    }
+    const dayByDate = new Map(periodDays.map((d) => [d.taskDate, d.dayNumber]));
+    const customFallback =
+      taskDate && !dayByDate.has(taskDate) && selectedScheduleDates.includes(taskDate)
+        ? [{ dayNumber: Math.max(1, dayNumber), taskDate }]
+        : [];
+    const fromPeriod = periodDays
+      .filter((d) => selectedScheduleDates.includes(d.taskDate))
+      .map((d) => ({ dayNumber: d.dayNumber, taskDate: d.taskDate }));
+    return [...fromPeriod, ...customFallback].sort(
+      (a, b) => a.dayNumber - b.dayNumber || a.taskDate.localeCompare(b.taskDate),
+    );
+  }, [periodDays, scheduleMode, rangeStartDay, rangeEndDay, selectedScheduleDates, dayNumber, taskDate]);
+
+  const existingSameTitleDates = useMemo(() => {
+    const cleanTitle = title.trim().toLowerCase();
+    if (!cleanTitle) return new Set<string>();
+    return new Set(
+      tasks
+        .filter(
+          (t) =>
+            t.id !== editingTask?.id && t.title.trim().toLowerCase() === cleanTitle,
+        )
+        .map((t) => t.taskDate),
+    );
+  }, [tasks, title, editingTask]);
 
   async function loadTasks() {
     if (!periodId) {
@@ -102,17 +210,23 @@ export function TasksSection({
   }, [periodId, filterClassId]);
 
   function openAddModal() {
-    const selectedPeriod = periods.find((p) => p.id === periodId);
-    const baseDate = selectedPeriod?.startDate || new Date().toISOString().slice(0, 10);
+    const baseDate = periodDays[0]?.taskDate || selectedPeriod?.startDate || new Date().toISOString().slice(0, 10);
+    const lastDayNum = periodDays[periodDays.length - 1]?.dayNumber || 1;
     setEditingTask(null);
     setTitle('');
     setInstructions('');
     setDayNumber(1);
     setTaskDate(baseDate);
+    setScheduleMode('specific');
+    setSelectedScheduleDates([baseDate]);
+    setRangeStartDay(1);
+    setRangeEndDay(lastDayNum);
+    setSyncExistingSameTitle(true);
     setMinTarget(1);
     setTargetUnit('Halaman');
     setSubmissionMethod('checklist');
     setDeadline(`${baseDate}T21:00`);
+    setDeadlineTime('21:00');
     setRequiresVerification(false);
     setIsActive(true);
     setSortOrder(tasks.length + 1);
@@ -123,15 +237,24 @@ export function TasksSection({
   }
 
   function openEditModal(t: HolidayTask) {
+    const lastDayNum = periodDays[periodDays.length - 1]?.dayNumber || t.dayNumber;
+    const dlSlice = t.deadline.slice(0, 16);
+    const timePart = dlSlice.includes('T') ? dlSlice.split('T')[1]?.slice(0, 5) || '21:00' : '21:00';
     setEditingTask(t);
     setTitle(t.title);
     setInstructions(t.instructions);
     setDayNumber(t.dayNumber);
     setTaskDate(t.taskDate);
+    setScheduleMode('specific');
+    setSelectedScheduleDates([t.taskDate]);
+    setRangeStartDay(t.dayNumber);
+    setRangeEndDay(Math.max(t.dayNumber, lastDayNum));
+    setSyncExistingSameTitle(true);
     setMinTarget(t.minTarget);
     setTargetUnit(t.targetUnit);
     setSubmissionMethod(t.submissionMethod);
-    setDeadline(t.deadline.slice(0, 16));
+    setDeadline(dlSlice);
+    setDeadlineTime(timePart);
     setRequiresVerification(t.requiresVerification);
     setIsActive(t.isActive);
     setSortOrder(t.sortOrder);
@@ -152,10 +275,32 @@ export function TasksSection({
     setModalClassIds([...t.assignedClassIds]);
   }
 
+  function toggleSpecificDate(d: PeriodDayOption) {
+    setSelectedScheduleDates((prev) => {
+      const next = prev.includes(d.taskDate)
+        ? prev.filter((item) => item !== d.taskDate)
+        : [...prev, d.taskDate];
+      if (next.length === 1) {
+        const matched = periodDays.find((opt) => opt.taskDate === next[0]);
+        if (matched) {
+          setDayNumber(matched.dayNumber);
+          setTaskDate(matched.taskDate);
+          const timePart = deadline.includes('T') ? deadline.split('T')[1]?.slice(0, 5) || deadlineTime : deadlineTime;
+          setDeadline(`${matched.taskDate}T${timePart}`);
+        }
+      }
+      return next;
+    });
+  }
+
   async function handleSaveTask(e: React.FormEvent) {
     e.preventDefault();
     if (!periodId) {
       showToast('Pilih periode liburan terlebih dahulu.', 'error');
+      return;
+    }
+    if (effectiveScheduleEntries.length === 0) {
+      showToast('Pilih minimal satu hari atau tanggal pelaksanaan tugas.', 'error');
       return;
     }
     setSaving(true);
@@ -164,16 +309,24 @@ export function TasksSection({
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean);
+      const primaryEntry = effectiveScheduleEntries[0];
+      const computedDeadline =
+        effectiveScheduleEntries.length > 1
+          ? `${primaryEntry.taskDate}T${deadlineTime || '21:00'}`
+          : deadline || `${primaryEntry.taskDate}T21:00`;
+
       const payload = {
         periodId,
         title,
         instructions,
-        dayNumber,
-        taskDate,
+        dayNumber: primaryEntry.dayNumber,
+        taskDate: primaryEntry.taskDate,
+        scheduleDates: effectiveScheduleEntries,
+        syncExistingSameTitle,
         minTarget,
         targetUnit,
         submissionMethod,
-        deadline,
+        deadline: computedDeadline,
         requiresVerification,
         isActive,
         sortOrder,
@@ -182,19 +335,35 @@ export function TasksSection({
         vocabularyList: vocabList,
       };
       if (editingTask) {
-        await apiFetch(`/api/admin/tasks/${editingTask.id}`, {
-          method: 'PUT',
-          authRole: 'admin',
-          body: JSON.stringify(payload),
-        });
-        showToast('Perubahan tugas berhasil disimpan.');
+        const res = await apiFetch<{ updatedCount?: number; createdCount?: number }>(
+          `/api/admin/tasks/${editingTask.id}`,
+          {
+            method: 'PUT',
+            authRole: 'admin',
+            body: JSON.stringify(payload),
+          },
+        );
+        const upd = res.updatedCount ?? 1;
+        const crt = res.createdCount ?? 0;
+        if (upd > 1 || crt > 0) {
+          showToast(
+            `Perubahan disimpan: ${upd} tugas diperbarui${crt > 0 ? ` & ${crt} hari baru ditambahkan` : ''}.`,
+          );
+        } else {
+          showToast('Perubahan tugas berhasil disimpan.');
+        }
       } else {
-        await apiFetch('/api/admin/tasks', {
+        const res = await apiFetch<{ createdCount?: number }>('/api/admin/tasks', {
           method: 'POST',
           authRole: 'admin',
           body: JSON.stringify(payload),
         });
-        showToast('Tugas harian baru berhasil ditambahkan.');
+        const cnt = res.createdCount ?? effectiveScheduleEntries.length;
+        showToast(
+          cnt > 1
+            ? `Tugas harian berhasil dijadwalkan untuk ${cnt} hari.`
+            : 'Tugas harian baru berhasil ditambahkan.',
+        );
       }
       setEditModalOpen(false);
       loadTasks();
@@ -277,13 +446,29 @@ export function TasksSection({
 
   const classMap = new Map(classes.map((c) => [c.id, c.name]));
 
+  const availableDayFilters = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const t of tasks) {
+      if (!map.has(t.dayNumber)) {
+        map.set(t.dayNumber, t.taskDate);
+      }
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
+  }, [tasks]);
+
+  const displayedTasks = useMemo(() => {
+    if (!filterDayNumber) return tasks;
+    const targetDay = Number(filterDayNumber);
+    return tasks.filter((t) => t.dayNumber === targetDay);
+  }, [tasks, filterDayNumber]);
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-[#0B1F3A]">Manajemen Tugas Harian</h2>
           <p className="text-xs sm:text-sm text-[#163B64]/75">
-            Atur tugas harian, target minimal, hadits/kosakata, serta pembagian tugas per kelas
+            Atur tugas harian, jadwal fleksibel, target minimal, hadits/kosakata, serta pembagian per kelas
           </p>
         </div>
         <button
@@ -297,12 +482,15 @@ export function TasksSection({
       </div>
 
       {/* Filters */}
-      <div className="bg-white rounded-2xl border border-[#0B1F3A]/10 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 shadow-xs">
+      <div className="bg-white rounded-2xl border border-[#0B1F3A]/10 p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 shadow-xs">
         <div>
           <label className="block text-xs font-medium text-[#163B64] mb-1">Periode Liburan</label>
           <select
             value={periodId}
-            onChange={(e) => setPeriodId(e.target.value)}
+            onChange={(e) => {
+              setPeriodId(e.target.value);
+              setFilterDayNumber('');
+            }}
             className="w-full h-11 rounded-xl border border-[#0B1F3A]/15 px-3 text-sm bg-white"
           >
             {periods.map((p) => (
@@ -327,6 +515,21 @@ export function TasksSection({
             ))}
           </select>
         </div>
+        <div>
+          <label className="block text-xs font-medium text-[#163B64] mb-1">Filter Hari Pelaksanaan</label>
+          <select
+            value={filterDayNumber}
+            onChange={(e) => setFilterDayNumber(e.target.value)}
+            className="w-full h-11 rounded-xl border border-[#0B1F3A]/15 px-3 text-sm bg-white"
+          >
+            <option value="">Semua Hari ({tasks.length} tugas)</option>
+            {availableDayFilters.map(([dNum, dDate]) => (
+              <option key={dNum} value={String(dNum)}>
+                Hari ke-{dNum} ({formatShortDateId(dDate)})
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* Task List */}
@@ -336,13 +539,13 @@ export function TasksSection({
             <div key={i} className="h-32 rounded-2xl bg-white border border-[#0B1F3A]/8 animate-pulse" />
           ))}
         </div>
-      ) : tasks.length === 0 ? (
+      ) : displayedTasks.length === 0 ? (
         <div className="bg-white rounded-2xl border border-[#0B1F3A]/10 p-10 text-center">
           <p className="text-sm text-[#163B64]/75">Belum ada tugas pada filter ini.</p>
         </div>
       ) : (
         <div className="space-y-4">
-          {tasks.map((t) => {
+          {displayedTasks.map((t) => {
             const classNames = t.assignedClassIds.map((cid) => classMap.get(cid)).filter(Boolean);
             return (
               <div
@@ -450,30 +653,231 @@ export function TasksSection({
             />
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">3. Hari Keberapa</label>
-              <input
-                type="number"
-                min={1}
-                required
-                value={dayNumber}
-                onChange={(e) => setDayNumber(Number(e.target.value))}
-                className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm font-mono-num"
-              />
+          {/* 3 & 4. Jadwal Pemberian Tugas */}
+          <div className="p-4 rounded-xl bg-[#F4F7FB] border border-[#0B1F3A]/10 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-[#2878B9]" />
+                <span className="text-xs font-semibold text-[#0B1F3A]">
+                  3. Jadwal Pemberian Tugas
+                </span>
+              </div>
+              <span className="text-xs font-mono-num font-semibold text-[#2878B9]">
+                {effectiveScheduleEntries.length} hari terpilih
+              </span>
             </div>
+
+            {periodDays.length > 0 ? (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setScheduleMode('daily')}
+                    className={`px-3 py-2 rounded-xl border text-xs font-semibold text-left transition-colors cursor-pointer ${
+                      scheduleMode === 'daily'
+                        ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                        : 'bg-white text-[#0B1F3A] border-[#0B1F3A]/15 hover:bg-white/80'
+                    }`}
+                  >
+                    Setiap Hari Selama Periode ({periodDays.length} hari)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScheduleMode('range')}
+                    className={`px-3 py-2 rounded-xl border text-xs font-semibold text-left transition-colors cursor-pointer ${
+                      scheduleMode === 'range'
+                        ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                        : 'bg-white text-[#0B1F3A] border-[#0B1F3A]/15 hover:bg-white/80'
+                    }`}
+                  >
+                    Rentang Hari Tertentu
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScheduleMode('specific')}
+                    className={`px-3 py-2 rounded-xl border text-xs font-semibold text-left transition-colors cursor-pointer ${
+                      scheduleMode === 'specific'
+                        ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                        : 'bg-white text-[#0B1F3A] border-[#0B1F3A]/15 hover:bg-white/80'
+                    }`}
+                  >
+                    Pilih Tanggal Tertentu (Checklist)
+                  </button>
+                </div>
+
+                {scheduleMode === 'daily' && (
+                  <div className="rounded-xl bg-white border border-[#2878B9]/25 p-3 text-xs text-[#163B64]">
+                    Tugas ini akan dijadwalkan setiap hari selama periode{' '}
+                    <strong className="text-[#0B1F3A]">{selectedPeriod?.name}</strong> (Hari ke-1
+                    s.d. Hari ke-{periodDays[periodDays.length - 1]?.dayNumber}:{' '}
+                    <span className="font-mono-num">
+                      {periodDays[0]?.taskDate} s.d.{' '}
+                      {periodDays[periodDays.length - 1]?.taskDate}
+                    </span>
+                    ).
+                  </div>
+                )}
+
+                {scheduleMode === 'range' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-white rounded-xl p-3 border border-[#0B1F3A]/10">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#163B64] mb-1">
+                        Dari Hari Ke-
+                      </label>
+                      <select
+                        value={rangeStartDay}
+                        onChange={(e) => setRangeStartDay(Number(e.target.value))}
+                        className="w-full h-10 rounded-lg border border-[#0B1F3A]/20 px-2.5 text-xs bg-white font-mono-num"
+                      >
+                        {periodDays.map((d) => (
+                          <option key={d.dayNumber} value={d.dayNumber}>
+                            Hari ke-{d.dayNumber} ({d.shortDate} · {d.taskDate})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#163B64] mb-1">
+                        Sampai Hari Ke-
+                      </label>
+                      <select
+                        value={rangeEndDay}
+                        onChange={(e) => setRangeEndDay(Number(e.target.value))}
+                        className="w-full h-10 rounded-lg border border-[#0B1F3A]/20 px-2.5 text-xs bg-white font-mono-num"
+                      >
+                        {periodDays.map((d) => (
+                          <option key={d.dayNumber} value={d.dayNumber}>
+                            Hari ke-{d.dayNumber} ({d.shortDate} · {d.taskDate})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {scheduleMode === 'specific' && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-[#163B64]/80">
+                        Centang tanggal/hari pelaksanaan yang diinginkan:
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedScheduleDates(periodDays.map((d) => d.taskDate))
+                          }
+                          className="text-[#2878B9] font-semibold hover:underline cursor-pointer"
+                        >
+                          Pilih Semua
+                        </button>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedScheduleDates(
+                              editingTask
+                                ? [editingTask.taskDate]
+                                : periodDays[0]
+                                  ? [periodDays[0].taskDate]
+                                  : [],
+                            )
+                          }
+                          className="text-red-700 font-semibold hover:underline cursor-pointer"
+                        >
+                          Reset 1 Hari
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-48 overflow-y-auto pr-1">
+                      {periodDays.map((d) => {
+                        const checked = selectedScheduleDates.includes(d.taskDate);
+                        const alreadyExists = existingSameTitleDates.has(d.taskDate);
+                        return (
+                          <label
+                            key={d.taskDate}
+                            className={`flex items-start gap-2 rounded-lg px-2.5 py-2 border text-xs cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-white border-[#2878B9] text-[#0B1F3A] shadow-2xs'
+                                : 'bg-white/70 border-[#0B1F3A]/10 text-[#163B64] hover:bg-white'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleSpecificDate(d)}
+                              className="mt-0.5 cursor-pointer"
+                            />
+                            <div className="min-w-0 leading-tight">
+                              <div className="font-semibold font-mono-num">
+                                Hari {d.dayNumber}
+                              </div>
+                              <div className="text-[11px] text-[#163B64]/75">
+                                {d.shortDate}
+                              </div>
+                              {alreadyExists && (
+                                <div className="text-[10px] text-[#2878B9] font-medium">
+                                  Sudah ada
+                                </div>
+                              )}
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {editingTask && effectiveScheduleEntries.length > 1 && (
+                  <label className="flex items-start gap-2 pt-1 text-xs text-[#0B1F3A] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={syncExistingSameTitle}
+                      onChange={(e) => setSyncExistingSameTitle(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      Perbarui juga tugas berjudul sama jika sudah ada di hari terpilih lainnya
+                      (riwayat pengumpulan santri tetap aman; hari yang belum ada akan dibuatkan baru).
+                    </span>
+                  </label>
+                )}
+              </>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">
+                    Hari Keberapa
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={dayNumber}
+                    onChange={(e) => setDayNumber(Number(e.target.value))}
+                    className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm font-mono-num bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">
+                    Tanggal Pelaksanaan
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={taskDate}
+                    onChange={(e) => setTaskDate(e.target.value)}
+                    className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm bg-white"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">4. Tanggal Pelaksanaan</label>
-              <input
-                type="date"
-                required
-                value={taskDate}
-                onChange={(e) => setTaskDate(e.target.value)}
-                className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">5. Target Minimal</label>
+              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">4. Target Minimal</label>
               <input
                 type="number"
                 min={1}
@@ -484,7 +888,7 @@ export function TasksSection({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">6. Satuan Target</label>
+              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">5. Satuan Target</label>
               <input
                 type="text"
                 required
@@ -498,7 +902,7 @@ export function TasksSection({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">7. Metode Pengumpulan</label>
+              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">6. Metode Pengumpulan</label>
               <select
                 value={submissionMethod}
                 onChange={(e) => setSubmissionMethod(e.target.value as SubmissionMethod)}
@@ -512,17 +916,36 @@ export function TasksSection({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">8. Deadline</label>
-              <input
-                type="datetime-local"
-                required
-                value={deadline}
-                onChange={(e) => setDeadline(e.target.value)}
-                className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm"
-              />
+              {effectiveScheduleEntries.length > 1 ? (
+                <>
+                  <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">
+                    7. Jam Deadline Harian
+                  </label>
+                  <input
+                    type="time"
+                    required
+                    value={deadlineTime}
+                    onChange={(e) => setDeadlineTime(e.target.value)}
+                    className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm font-mono-num"
+                  />
+                </>
+              ) : (
+                <>
+                  <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">
+                    7. Deadline
+                  </label>
+                  <input
+                    type="datetime-local"
+                    required
+                    value={deadline}
+                    onChange={(e) => setDeadline(e.target.value)}
+                    className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm"
+                  />
+                </>
+              )}
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">11. Urutan Tugas</label>
+              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">8. Urutan Tugas</label>
               <input
                 type="number"
                 min={1}

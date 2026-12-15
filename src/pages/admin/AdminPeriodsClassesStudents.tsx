@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Archive,
+  ArrowRightLeft,
   CheckCircle2,
   Download,
   Edit3,
@@ -669,6 +670,12 @@ export function StudentsSection({
   const [classId, setClassId] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // Bulk selection & actions state
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkClassId, setBulkClassId] = useState('');
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
+
   // CSV Import State
   const [csvText, setCsvText] = useState('');
   const [duplicateStrategy, setDuplicateStrategy] = useState<'skip' | 'update'>('skip');
@@ -690,11 +697,37 @@ export function StudentsSection({
     failedRows: Array<{ rowNumber: number; fullName: string; className: string; reason: string }>;
   } | null>(null);
 
+  useEffect(() => {
+    const validIds = new Set(students.map((s) => s.id));
+    setSelectedIds((prev) => prev.filter((id) => validIds.has(id)));
+  }, [students]);
+
   const filtered = students.filter((s) => {
     const matchClass = !filterClassId || s.classId === filterClassId;
     const matchSearch = !search.trim() || s.fullName.toLowerCase().includes(search.trim().toLowerCase());
     return matchClass && matchSearch;
   });
+
+  const selectedSet = new Set(selectedIds);
+  const filteredSelectedCount = filtered.filter((s) => selectedSet.has(s.id)).length;
+  const allFilteredSelected = filtered.length > 0 && filteredSelectedCount === filtered.length;
+  const someFilteredSelected = filteredSelectedCount > 0 && filteredSelectedCount < filtered.length;
+  const targetBulkClass = classes.find((c) => c.id === bulkClassId);
+
+  function toggleSelectAllFiltered() {
+    if (allFilteredSelected) {
+      const filteredIdSet = new Set(filtered.map((s) => s.id));
+      setSelectedIds((prev) => prev.filter((id) => !filteredIdSet.has(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...filtered.map((s) => s.id)])));
+    }
+  }
+
+  function toggleSelectRow(studentId: string) {
+    setSelectedIds((prev) =>
+      prev.includes(studentId) ? prev.filter((id) => id !== studentId) : [...prev, studentId],
+    );
+  }
 
   function openAdd() {
     setEditing(null);
@@ -751,6 +784,50 @@ export function StudentsSection({
       onRefresh();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal menghapus santri.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmBulkDelete() {
+    if (selectedIds.length === 0) return;
+    setSaving(true);
+    try {
+      const res = await apiFetch<{ deletedCount: number }>('/api/admin/students/bulk-delete', {
+        method: 'POST',
+        authRole: 'admin',
+        body: JSON.stringify({ studentIds: selectedIds }),
+      });
+      showToast(`${res.deletedCount} santri terpilih berhasil dihapus.`, 'info');
+      setBulkDeleteOpen(false);
+      setSelectedIds([]);
+      onRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menghapus santri terpilih.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmBulkUpdateClass() {
+    if (selectedIds.length === 0 || !bulkClassId) return;
+    setSaving(true);
+    try {
+      const res = await apiFetch<{ updatedCount: number; className: string }>(
+        '/api/admin/students/bulk-update-class',
+        {
+          method: 'POST',
+          authRole: 'admin',
+          body: JSON.stringify({ studentIds: selectedIds, classId: bulkClassId }),
+        },
+      );
+      showToast(`${res.updatedCount} santri dipindahkan ke kelas ${res.className}.`);
+      setBulkMoveOpen(false);
+      setBulkClassId('');
+      setSelectedIds([]);
+      onRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal memindahkan kelas santri.', 'error');
     } finally {
       setSaving(false);
     }
@@ -888,12 +965,80 @@ export function StudentsSection({
         </select>
       </div>
 
+      {/* Bulk Action Bar */}
+      {selectedIds.length > 0 && (
+        <div className="bg-[#0B1F3A] text-white rounded-2xl p-3.5 sm:px-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-sm">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-[#2878B9] text-xs font-bold font-mono-num">
+              {selectedIds.length} santri dipilih
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="text-xs text-white/80 hover:text-white underline cursor-pointer"
+            >
+              Batal pilih
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial">
+              <select
+                value={bulkClassId}
+                onChange={(e) => setBulkClassId(e.target.value)}
+                aria-label="Pilih kelas tujuan untuk pindah atau naik kelas massal"
+                className="h-10 rounded-xl bg-white text-[#0B1F3A] px-3 text-xs font-medium min-w-[200px]"
+              >
+                <option value="">-- Pilih Kelas Tujuan (Naik Kelas) --</option>
+                {classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={saving || !bulkClassId}
+                onClick={() => setBulkMoveOpen(true)}
+                className="h-10 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-[#2878B9] hover:bg-[#358AD0] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <span>Terapkan Naik Kelas</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => setBulkDeleteOpen(true)}
+              className="h-10 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Hapus Terpilih ({selectedIds.length})</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Table */}
       <div className="bg-white rounded-2xl border border-[#0B1F3A]/10 overflow-hidden shadow-xs">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-[#F4F7FB] border-b border-[#0B1F3A]/10 text-xs font-semibold text-[#163B64]">
+                <th className="py-3 pl-4 pr-2 w-11">
+                  <input
+                    type="checkbox"
+                    aria-label="Pilih semua santri yang tampil"
+                    checked={allFilteredSelected}
+                    ref={(el) => {
+                      if (el) el.indeterminate = someFilteredSelected;
+                    }}
+                    onChange={toggleSelectAllFiltered}
+                    disabled={filtered.length === 0}
+                    className="w-4 h-4 rounded border-[#0B1F3A]/30 text-[#2878B9] cursor-pointer align-middle"
+                  />
+                </th>
                 <th className="py-3 px-4 w-14">No</th>
                 <th className="py-3 px-4">Nama Lengkap</th>
                 <th className="py-3 px-4">Kelas</th>
@@ -904,41 +1049,61 @@ export function StudentsSection({
             <tbody className="divide-y divide-[#0B1F3A]/8 text-sm">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-[#163B64]/70">
+                  <td colSpan={6} className="py-8 text-center text-[#163B64]/70">
                     Tidak ada data santri yang cocok.
                   </td>
                 </tr>
               ) : (
-                filtered.map((s, idx) => (
-                  <tr key={s.id} className="hover:bg-[#F4F7FB]/70">
-                    <td className="py-3 px-4 font-mono-num text-[#163B64]">{idx + 1}</td>
-                    <td className="py-3 px-4 font-semibold text-[#0B1F3A]">{s.fullName}</td>
-                    <td className="py-3 px-4 text-[#163B64]">{s.className}</td>
-                    <td className="py-3 px-4 text-xs text-[#163B64]/75">
-                      {s.isManualEntry ? 'Input Manual Orang Tua' : 'Master Admin'}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEdit(s)}
-                          className="p-2 rounded-lg text-[#163B64] hover:bg-[#F4F7FB] cursor-pointer"
-                          aria-label={`Edit ${s.fullName}`}
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(s)}
-                          className="p-2 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
-                          aria-label={`Hapus ${s.fullName}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                filtered.map((s, idx) => {
+                  const isSelected = selectedSet.has(s.id);
+                  return (
+                    <tr
+                      key={s.id}
+                      className={isSelected ? 'bg-[#2878B9]/8 hover:bg-[#2878B9]/12' : 'hover:bg-[#F4F7FB]/70'}
+                    >
+                      <td className="py-3 pl-4 pr-2">
+                        <input
+                          type="checkbox"
+                          aria-label={`Pilih ${s.fullName}`}
+                          checked={isSelected}
+                          onChange={() => toggleSelectRow(s.id)}
+                          className="w-4 h-4 rounded border-[#0B1F3A]/30 text-[#2878B9] cursor-pointer align-middle"
+                        />
+                      </td>
+                      <td className="py-3 px-4 font-mono-num text-[#163B64]">{idx + 1}</td>
+                      <td
+                        onClick={() => toggleSelectRow(s.id)}
+                        className="py-3 px-4 font-semibold text-[#0B1F3A] cursor-pointer"
+                      >
+                        {s.fullName}
+                      </td>
+                      <td className="py-3 px-4 text-[#163B64]">{s.className}</td>
+                      <td className="py-3 px-4 text-xs text-[#163B64]/75">
+                        {s.isManualEntry ? 'Input Manual Orang Tua' : 'Master Admin'}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(s)}
+                            className="p-2 rounded-lg text-[#163B64] hover:bg-[#F4F7FB] cursor-pointer"
+                            aria-label={`Edit ${s.fullName}`}
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(s)}
+                            className="p-2 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                            aria-label={`Hapus ${s.fullName}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -1136,6 +1301,51 @@ export function StudentsSection({
         onConfirm={confirmDelete}
         onCancel={() => setDeleteTarget(null)}
       />
+
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        title={`Hapus ${selectedIds.length} Santri Terpilih?`}
+        message={`Sebanyak ${selectedIds.length} data santri yang dipilih beserta seluruh riwayat pengumpulan tugas mereka akan dihapus permanen.`}
+        confirmLabel={`Hapus ${selectedIds.length} Santri`}
+        loading={saving}
+        onConfirm={confirmBulkDelete}
+        onCancel={() => setBulkDeleteOpen(false)}
+      />
+
+      <Modal
+        open={bulkMoveOpen}
+        title="Pindah / Naik Kelas Massal"
+        subtitle={`Konfirmasi perubahan kelas untuk ${selectedIds.length} santri terpilih`}
+        onClose={() => !saving && setBulkMoveOpen(false)}
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4">
+          <div className="rounded-xl bg-[#F4F7FB] border border-[#0B1F3A]/10 p-4 text-sm text-[#163B64]">
+            Sebanyak <strong className="text-[#0B1F3A]">{selectedIds.length} santri</strong> yang
+            dipilih akan dipindahkan ke kelas{' '}
+            <strong className="text-[#2878B9]">{targetBulkClass?.name || '-'}</strong>. Progres
+            periode aktif akan otomatis dihitung ulang sesuai tugas kelas tujuan.
+          </div>
+          <div className="flex items-center justify-end gap-3 pt-1">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => setBulkMoveOpen(false)}
+              className="px-4 py-2.5 rounded-xl border border-[#0B1F3A]/15 text-sm font-medium text-[#0B1F3A] hover:bg-[#F4F7FB] cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={saving || !bulkClassId}
+              onClick={confirmBulkUpdateClass}
+              className="px-5 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#163B64] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
+            >
+              {saving ? 'Memindahkan...' : 'Ya, Terapkan'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

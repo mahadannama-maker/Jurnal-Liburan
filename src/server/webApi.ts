@@ -1,5 +1,5 @@
 import firebaseConfig from '../../firebase-applet-config.json';
-import { base64ToUint8, type DbAdapter, type EvidenceStore } from './dbAdapter.ts';
+import { base64ToUint8, type BatchStatement, type DbAdapter, type EvidenceStore } from './dbAdapter.ts';
 import { ensureDatabaseReady } from './schemaAndSeed.ts';
 import { recalculateAllForPeriod, recalculateAllPeriods, recalculateStudentProgress } from './scoring.ts';
 import {
@@ -2106,6 +2106,106 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     });
   }
 
+  if (method === 'POST' && pathname === '/api/admin/students/bulk-delete') {
+    const authRes = await requireAdmin();
+    if (authRes instanceof Response) return authRes;
+    const { studentIds } = await readJsonBody<{ studentIds?: string[] }>(req);
+    const uniqueIds = Array.from(
+      new Set(
+        (Array.isArray(studentIds) ? studentIds : [])
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim()),
+      ),
+    );
+    if (uniqueIds.length === 0) {
+      return jsonResponse({ error: 'Pilih minimal satu santri terlebih dahulu.' }, 400);
+    }
+
+    const stmts: BatchStatement[] = [];
+    for (const sid of uniqueIds) {
+      stmts.push({ sql: 'DELETE FROM daily_progress WHERE student_id = ?', params: [sid] });
+      stmts.push({ sql: 'DELETE FROM period_progress WHERE student_id = ?', params: [sid] });
+      stmts.push({ sql: 'DELETE FROM students WHERE id = ?', params: [sid] });
+    }
+    await db.batch(stmts);
+    return jsonResponse({ ok: true, deletedCount: uniqueIds.length });
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/students/bulk-update-class') {
+    const authRes = await requireAdmin();
+    if (authRes instanceof Response) return authRes;
+    const { studentIds, classId } = await readJsonBody<{
+      studentIds?: string[];
+      classId?: string;
+    }>(req);
+
+    const uniqueIds = Array.from(
+      new Set(
+        (Array.isArray(studentIds) ? studentIds : [])
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim()),
+      ),
+    );
+    if (uniqueIds.length === 0) {
+      return jsonResponse({ error: 'Pilih minimal satu santri terlebih dahulu.' }, 400);
+    }
+    if (!classId || typeof classId !== 'string' || !classId.trim()) {
+      return jsonResponse({ error: 'Pilih kelas tujuan terlebih dahulu.' }, 400);
+    }
+
+    const targetClassId = classId.trim();
+    const cls = await db.get<{ id: string; name: string }>(
+      'SELECT id, name FROM classes WHERE id = ?',
+      targetClassId,
+    );
+    if (!cls) {
+      return jsonResponse({ error: 'Kelas tujuan tidak ditemukan.' }, 404);
+    }
+
+    const allStudents = await db.all<{ id: string; full_name: string; class_id: string }>(
+      'SELECT id, full_name, class_id FROM students',
+    );
+    const selectedSet = new Set(uniqueIds);
+    const seenTargetNames = new Map<string, string>();
+
+    for (const s of allStudents) {
+      if (!selectedSet.has(s.id) && s.class_id === targetClassId) {
+        seenTargetNames.set(s.full_name.trim().toLowerCase(), s.id);
+      }
+    }
+
+    for (const s of allStudents) {
+      if (!selectedSet.has(s.id)) continue;
+      const key = s.full_name.trim().toLowerCase();
+      const existingOwner = seenTargetNames.get(key);
+      if (existingOwner && existingOwner !== s.id) {
+        return jsonResponse(
+          {
+            error: `Nama santri "${s.full_name}" sudah terdaftar di kelas ${cls.name}. Pisahkan atau ganti nama duplikat terlebih dahulu.`,
+          },
+          409,
+        );
+      }
+      seenTargetNames.set(key, s.id);
+    }
+
+    const stmts: BatchStatement[] = uniqueIds.map((sid) => ({
+      sql: 'UPDATE students SET class_id = ? WHERE id = ?',
+      params: [targetClassId, sid],
+    }));
+    await db.batch(stmts);
+
+    const active = await getActivePeriod(db);
+    if (active) await recalculateAllForPeriod(db, active.id);
+
+    return jsonResponse({
+      ok: true,
+      updatedCount: uniqueIds.length,
+      classId: targetClassId,
+      className: cls.name,
+    });
+  }
+
   const studentIdMatch = pathname.match(/^\/api\/admin\/students\/([^/]+)$/);
   if (method === 'PUT' && studentIdMatch) {
     const authRes = await requireAdmin();
@@ -2172,6 +2272,43 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     return jsonResponse({ tasks });
   }
 
+  const normalizeTaskSchedule = (
+    scheduleDates: Array<{ dayNumber?: number; taskDate?: string }> | undefined,
+    fallbackDayNumber: number | undefined,
+    fallbackTaskDate: string | undefined,
+  ): Array<{ dayNumber: number; taskDate: string }> => {
+    const deduped = new Map<string, number>();
+    if (Array.isArray(scheduleDates)) {
+      for (const item of scheduleDates) {
+        const d = String(item?.taskDate || '').trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(d) && !deduped.has(d)) {
+          deduped.set(d, Math.max(1, Number(item?.dayNumber || 1)));
+        }
+      }
+    }
+    if (deduped.size === 0 && fallbackTaskDate && /^\d{4}-\d{2}-\d{2}$/.test(fallbackTaskDate.trim())) {
+      deduped.set(fallbackTaskDate.trim(), Math.max(1, Number(fallbackDayNumber || 1)));
+    }
+    return Array.from(deduped.entries())
+      .map(([taskDate, dayNumber]) => ({ dayNumber, taskDate }))
+      .sort((a, b) => a.dayNumber - b.dayNumber || a.taskDate.localeCompare(b.taskDate));
+  };
+
+  const resolveTaskDeadline = (
+    entryDate: string,
+    rawDeadline: string | undefined,
+    fallbackDate: string | undefined,
+    entryCount: number,
+  ): string => {
+    const trimmed = String(rawDeadline || '').trim();
+    if (entryCount === 1 && trimmed.includes('T') && entryDate === fallbackDate) {
+      return trimmed.length === 16 ? `${trimmed}:00` : trimmed;
+    }
+    const timeMatch = trimmed.match(/(?:T|^)(\d{2}:\d{2})(?::(\d{2}))?/);
+    const timePart = timeMatch ? `${timeMatch[1]}:${timeMatch[2] || '00'}` : '21:00:00';
+    return `${entryDate}T${timePart}`;
+  };
+
   if (method === 'POST' && pathname === '/api/admin/tasks') {
     const authRes = await requireAdmin();
     if (authRes instanceof Response) return authRes;
@@ -2181,6 +2318,7 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       instructions,
       dayNumber,
       taskDate,
+      scheduleDates,
       minTarget,
       targetUnit,
       submissionMethod,
@@ -2197,6 +2335,7 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       instructions?: string;
       dayNumber?: number;
       taskDate?: string;
+      scheduleDates?: Array<{ dayNumber?: number; taskDate?: string }>;
       minTarget?: number;
       targetUnit?: string;
       submissionMethod?: string;
@@ -2209,78 +2348,110 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       vocabularyList?: string[];
     }>(req);
 
-    if (!periodId || !title?.trim() || !taskDate || !targetUnit?.trim()) {
+    const scheduleEntries = normalizeTaskSchedule(scheduleDates, dayNumber, taskDate);
+
+    if (!periodId || !title?.trim() || scheduleEntries.length === 0 || !targetUnit?.trim()) {
       return jsonResponse(
-        { error: 'Periode, nama tugas, tanggal pelaksanaan, dan satuan target wajib diisi.' },
+        { error: 'Periode, nama tugas, jadwal pelaksanaan, dan satuan target wajib diisi.' },
         400,
       );
     }
 
-    const id = newId('tsk');
     const now = new Date().toISOString();
     const subMethod = ['checklist', 'photo', 'voice_note', 'video_url', 'text'].includes(
       String(submissionMethod),
     )
       ? String(submissionMethod)
       : 'checklist';
+    const cleanTitle = title.trim();
+    const cleanInstructions = (instructions || '').trim();
+    const cleanMinTarget = Math.max(1, Number(minTarget || 1));
+    const cleanTargetUnit = targetUnit.trim();
+    const cleanRequiresVerification = requiresVerification ? 1 : 0;
+    const cleanIsActive = isActive === false ? 0 : 1;
+    const cleanSortOrder = Number(sortOrder ?? 1);
+    const vocabJson = JSON.stringify(Array.isArray(vocabularyList) ? vocabularyList : []);
+    const classIds = Array.isArray(assignedClassIds)
+      ? Array.from(new Set(assignedClassIds.filter((c) => typeof c === 'string' && c.trim())))
+      : [];
+    const validHadiths = Array.isArray(hadithDetails)
+      ? hadithDetails.filter((h) => h.hadithTitle?.trim())
+      : [];
 
-    await db.run(
-      `INSERT INTO holiday_tasks (
-        id, period_id, title, instructions, day_number, task_date,
-        min_target, target_unit, submission_method, deadline,
-        requires_verification, is_active, sort_order, vocabulary_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id,
-      periodId,
-      title.trim(),
-      (instructions || '').trim(),
-      Math.max(1, Number(dayNumber || 1)),
-      taskDate,
-      Math.max(1, Number(minTarget || 1)),
-      targetUnit.trim(),
-      subMethod,
-      deadline || `${taskDate}T21:00:00`,
-      requiresVerification ? 1 : 0,
-      isActive === false ? 0 : 1,
-      Number(sortOrder ?? 1),
-      JSON.stringify(Array.isArray(vocabularyList) ? vocabularyList : []),
-      now,
-    );
+    const stmts: BatchStatement[] = [];
+    const createdIds: string[] = [];
 
-    if (Array.isArray(assignedClassIds)) {
-      for (const cid of assignedClassIds) {
-        await db.run(
-          'INSERT OR IGNORE INTO task_class_assignments (id, task_id, class_id, created_at) VALUES (?, ?, ?, ?)',
-          newId('tca'),
+    for (const entry of scheduleEntries) {
+      const id = newId('tsk');
+      createdIds.push(id);
+      const entryDeadline = resolveTaskDeadline(
+        entry.taskDate,
+        deadline,
+        taskDate,
+        scheduleEntries.length,
+      );
+
+      stmts.push({
+        sql: `INSERT INTO holiday_tasks (
+          id, period_id, title, instructions, day_number, task_date,
+          min_target, target_unit, submission_method, deadline,
+          requires_verification, is_active, sort_order, vocabulary_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
           id,
-          cid,
+          periodId,
+          cleanTitle,
+          cleanInstructions,
+          entry.dayNumber,
+          entry.taskDate,
+          cleanMinTarget,
+          cleanTargetUnit,
+          subMethod,
+          entryDeadline,
+          cleanRequiresVerification,
+          cleanIsActive,
+          cleanSortOrder,
+          vocabJson,
           now,
-        );
-      }
-    }
+        ],
+      });
 
-    if (Array.isArray(hadithDetails)) {
-      for (const h of hadithDetails) {
-        if (h.hadithTitle?.trim()) {
-          await db.run(
-            'INSERT INTO task_hadith_details (id, task_id, hadith_number, hadith_title, is_selected, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      for (const cid of classIds) {
+        stmts.push({
+          sql: 'INSERT OR IGNORE INTO task_class_assignments (id, task_id, class_id, created_at) VALUES (?, ?, ?, ?)',
+          params: [newId('tca'), id, cid, now],
+        });
+      }
+
+      for (const h of validHadiths) {
+        stmts.push({
+          sql: 'INSERT INTO task_hadith_details (id, task_id, hadith_number, hadith_title, is_selected, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          params: [
             newId('thd'),
             id,
             Number(h.hadithNumber || 1),
             h.hadithTitle.trim(),
             h.isSelected ? 1 : 0,
             now,
-          );
-        }
+          ],
+        });
       }
     }
 
+    await db.batch(stmts);
     await recalculateAllForPeriod(db, periodId);
+
     const created = (await db.get<Record<string, unknown>>(
       'SELECT * FROM holiday_tasks WHERE id = ?',
-      id,
+      createdIds[0],
     ))!;
-    return jsonResponse({ task: await mapTask(db, created) }, 201);
+    return jsonResponse(
+      {
+        task: await mapTask(db, created),
+        createdCount: createdIds.length,
+      },
+      201,
+    );
   }
 
   const taskClassesMatch = pathname.match(/^\/api\/admin\/tasks\/([^/]+)\/classes$/);
@@ -2410,8 +2581,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     const authRes = await requireAdmin();
     if (authRes instanceof Response) return authRes;
     const id = decodeURIComponent(taskIdMatch[1]);
-    const existing = await db.get<{ period_id: string }>(
-      'SELECT period_id FROM holiday_tasks WHERE id = ?',
+    const existing = await db.get<{ period_id: string; title: string; task_date: string }>(
+      'SELECT period_id, title, task_date FROM holiday_tasks WHERE id = ?',
       id,
     );
     if (!existing) {
@@ -2423,6 +2594,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       instructions,
       dayNumber,
       taskDate,
+      scheduleDates,
+      syncExistingSameTitle,
       minTarget,
       targetUnit,
       submissionMethod,
@@ -2438,6 +2611,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       instructions?: string;
       dayNumber?: number;
       taskDate?: string;
+      scheduleDates?: Array<{ dayNumber?: number; taskDate?: string }>;
+      syncExistingSameTitle?: boolean;
       minTarget?: number;
       targetUnit?: string;
       submissionMethod?: string;
@@ -2455,66 +2630,190 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     )
       ? String(submissionMethod)
       : 'checklist';
-    const safeDate = taskDate || new Date().toISOString().slice(0, 10);
-
-    await db.run(
-      `UPDATE holiday_tasks
-       SET title = ?, instructions = ?, day_number = ?, task_date = ?, min_target = ?,
-           target_unit = ?, submission_method = ?, deadline = ?, requires_verification = ?,
-           is_active = ?, sort_order = ?, vocabulary_json = ?
-       WHERE id = ?`,
-      (title || '').trim(),
-      (instructions || '').trim(),
-      Math.max(1, Number(dayNumber || 1)),
-      safeDate,
-      Math.max(1, Number(minTarget || 1)),
-      (targetUnit || 'Kali').trim(),
-      subMethod,
-      deadline || `${safeDate}T21:00:00`,
-      requiresVerification ? 1 : 0,
-      isActive === false ? 0 : 1,
-      Number(sortOrder ?? 1),
-      JSON.stringify(Array.isArray(vocabularyList) ? vocabularyList : []),
-      id,
-    );
-
-    const now = new Date().toISOString();
-    if (Array.isArray(assignedClassIds)) {
-      await db.run('DELETE FROM task_class_assignments WHERE task_id = ?', id);
-      for (const cid of assignedClassIds) {
-        await db.run(
-          'INSERT OR IGNORE INTO task_class_assignments (id, task_id, class_id, created_at) VALUES (?, ?, ?, ?)',
-          newId('tca'),
-          id,
-          cid,
-          now,
-        );
-      }
+    const safeDate = taskDate || existing.task_date || new Date().toISOString().slice(0, 10);
+    const scheduleEntries = normalizeTaskSchedule(scheduleDates, dayNumber, safeDate);
+    if (scheduleEntries.length === 0) {
+      return jsonResponse({ error: 'Minimal satu jadwal hari/tanggal pelaksanaan harus dipilih.' }, 400);
     }
 
-    if (Array.isArray(hadithDetails)) {
-      await db.run('DELETE FROM task_hadith_details WHERE task_id = ?', id);
-      for (const h of hadithDetails) {
-        if (h.hadithTitle?.trim()) {
-          await db.run(
-            'INSERT INTO task_hadith_details (id, task_id, hadith_number, hadith_title, is_selected, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-            newId('thd'),
-            id,
-            Number(h.hadithNumber || 1),
-            h.hadithTitle.trim(),
-            h.isSelected ? 1 : 0,
+    const cleanTitle = (title || '').trim();
+    const cleanInstructions = (instructions || '').trim();
+    const cleanMinTarget = Math.max(1, Number(minTarget || 1));
+    const cleanTargetUnit = (targetUnit || 'Kali').trim();
+    const cleanRequiresVerification = requiresVerification ? 1 : 0;
+    const cleanIsActive = isActive === false ? 0 : 1;
+    const cleanSortOrder = Number(sortOrder ?? 1);
+    const vocabJson = JSON.stringify(Array.isArray(vocabularyList) ? vocabularyList : []);
+    const now = new Date().toISOString();
+
+    const classIdsProvided = Array.isArray(assignedClassIds);
+    const classIds = classIdsProvided
+      ? Array.from(new Set(assignedClassIds.filter((c) => typeof c === 'string' && c.trim())))
+      : [];
+    const hadithProvided = Array.isArray(hadithDetails);
+    const validHadiths = hadithProvided
+      ? hadithDetails.filter((h) => h.hadithTitle?.trim())
+      : [];
+
+    // Primary entry: prefer the original task's date if included in scheduleEntries, else first selected date
+    const primaryEntry =
+      scheduleEntries.find((entry) => entry.taskDate === existing.task_date) ?? scheduleEntries[0];
+
+    const stmts: BatchStatement[] = [];
+    const appendTaskUpdate = (
+      targetTaskId: string,
+      entry: { dayNumber: number; taskDate: string },
+    ) => {
+      stmts.push({
+        sql: `UPDATE holiday_tasks
+              SET title = ?, instructions = ?, day_number = ?, task_date = ?, min_target = ?,
+                  target_unit = ?, submission_method = ?, deadline = ?, requires_verification = ?,
+                  is_active = ?, sort_order = ?, vocabulary_json = ?
+              WHERE id = ?`,
+        params: [
+          cleanTitle,
+          cleanInstructions,
+          entry.dayNumber,
+          entry.taskDate,
+          cleanMinTarget,
+          cleanTargetUnit,
+          subMethod,
+          resolveTaskDeadline(entry.taskDate, deadline, safeDate, scheduleEntries.length),
+          cleanRequiresVerification,
+          cleanIsActive,
+          cleanSortOrder,
+          vocabJson,
+          targetTaskId,
+        ],
+      });
+
+      if (classIdsProvided) {
+        stmts.push({
+          sql: 'DELETE FROM task_class_assignments WHERE task_id = ?',
+          params: [targetTaskId],
+        });
+        for (const cid of classIds) {
+          stmts.push({
+            sql: 'INSERT OR IGNORE INTO task_class_assignments (id, task_id, class_id, created_at) VALUES (?, ?, ?, ?)',
+            params: [newId('tca'), targetTaskId, cid, now],
+          });
+        }
+      }
+
+      if (hadithProvided) {
+        stmts.push({
+          sql: 'DELETE FROM task_hadith_details WHERE task_id = ?',
+          params: [targetTaskId],
+        });
+        for (const h of validHadiths) {
+          stmts.push({
+            sql: 'INSERT INTO task_hadith_details (id, task_id, hadith_number, hadith_title, is_selected, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+            params: [
+              newId('thd'),
+              targetTaskId,
+              Number(h.hadithNumber || 1),
+              h.hadithTitle.trim(),
+              h.isSelected ? 1 : 0,
+              now,
+            ],
+          });
+        }
+      }
+    };
+
+    appendTaskUpdate(id, primaryEntry);
+    let updatedCount = 1;
+    let createdCount = 0;
+
+    if (scheduleEntries.length > 1) {
+      const periodTasks = await db.all<{ id: string; title: string; task_date: string }>(
+        'SELECT id, title, task_date FROM holiday_tasks WHERE period_id = ?',
+        existing.period_id,
+      );
+      const originalTitleLower = existing.title.trim().toLowerCase();
+      const newTitleLower = cleanTitle.toLowerCase();
+      const shouldSyncExisting = syncExistingSameTitle !== false;
+
+      for (const entry of scheduleEntries) {
+        if (entry.taskDate === primaryEntry.taskDate) continue;
+
+        const matchingOther = periodTasks.find(
+          (pt) =>
+            pt.id !== id &&
+            pt.task_date === entry.taskDate &&
+            (pt.title.trim().toLowerCase() === originalTitleLower ||
+              pt.title.trim().toLowerCase() === newTitleLower),
+        );
+
+        if (matchingOther) {
+          if (shouldSyncExisting) {
+            appendTaskUpdate(matchingOther.id, entry);
+            updatedCount += 1;
+          }
+          continue;
+        }
+
+        const newTaskId = newId('tsk');
+        createdCount += 1;
+        stmts.push({
+          sql: `INSERT INTO holiday_tasks (
+            id, period_id, title, instructions, day_number, task_date,
+            min_target, target_unit, submission_method, deadline,
+            requires_verification, is_active, sort_order, vocabulary_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          params: [
+            newTaskId,
+            existing.period_id,
+            cleanTitle,
+            cleanInstructions,
+            entry.dayNumber,
+            entry.taskDate,
+            cleanMinTarget,
+            cleanTargetUnit,
+            subMethod,
+            resolveTaskDeadline(entry.taskDate, deadline, safeDate, scheduleEntries.length),
+            cleanRequiresVerification,
+            cleanIsActive,
+            cleanSortOrder,
+            vocabJson,
             now,
-          );
+          ],
+        });
+
+        for (const cid of classIds) {
+          stmts.push({
+            sql: 'INSERT OR IGNORE INTO task_class_assignments (id, task_id, class_id, created_at) VALUES (?, ?, ?, ?)',
+            params: [newId('tca'), newTaskId, cid, now],
+          });
+        }
+
+        for (const h of validHadiths) {
+          stmts.push({
+            sql: 'INSERT INTO task_hadith_details (id, task_id, hadith_number, hadith_title, is_selected, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+            params: [
+              newId('thd'),
+              newTaskId,
+              Number(h.hadithNumber || 1),
+              h.hadithTitle.trim(),
+              h.isSelected ? 1 : 0,
+              now,
+            ],
+          });
         }
       }
     }
 
+    await db.batch(stmts);
     await recalculateAllForPeriod(db, existing.period_id);
     const updated = (await db.get<Record<string, unknown>>(
       'SELECT * FROM holiday_tasks WHERE id = ?',
       id,
     ))!;
-    return jsonResponse({ task: await mapTask(db, updated) });
+    return jsonResponse({
+      task: await mapTask(db, updated),
+      updatedCount,
+      createdCount,
+    });
   }
 
   if (method === 'DELETE' && taskIdMatch) {

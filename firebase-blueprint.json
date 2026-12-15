@@ -1,0 +1,250 @@
+{
+  "entities": {
+    "AdminProfile": {
+      "title": "AdminProfile",
+      "description": "Registered administrator profile authorized to manage Ma'had An-Nama' holiday journals.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 255 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin", "admin"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "isActive", "createdAt"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Global application configuration and visual branding managed by admins.",
+      "type": "object",
+      "properties": {
+        "appName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "institutionName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "allowManualName": { "type": "boolean" },
+        "defaultBonusPoints": { "type": "number" },
+        "deadlinePolicy": { "type": "string", "enum": ["lock_after_deadline", "allow_edit_before_verify", "flexible"] },
+        "maxPhotoSizeKb": { "type": "number" },
+        "photoCompressionQuality": { "type": "number" },
+        "leaderboardEnabled": { "type": "boolean" },
+        "leaderboardNameFormat": { "type": "string", "enum": ["full", "abbreviated"] },
+        "activePeriodId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appName", "institutionName", "allowManualName", "defaultBonusPoints", "deadlinePolicy", "maxPhotoSizeKb", "photoCompressionQuality", "leaderboardEnabled", "leaderboardNameFormat", "updatedAt"]
+    },
+    "ClassItem": {
+      "title": "ClassItem",
+      "description": "Dynamic santri class record with dropdown sort order.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sortOrder": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "sortOrder", "isActive", "createdAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Master student record linked to a class.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "isManualEntry": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fullName", "classId", "className", "isManualEntry", "isActive", "createdAt"]
+    },
+    "HolidayPeriod": {
+      "title": "HolidayPeriod",
+      "description": "Reusable holiday period configuration.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "startDate": { "type": "string", "format": "date" },
+        "endDate": { "type": "string", "format": "date" },
+        "description": { "type": "string", "maxLength": 1000 },
+        "bannerUrl": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["draft", "active", "completed", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "academicYear", "startDate", "endDate", "status", "createdAt"]
+    },
+    "HolidayTask": {
+      "title": "HolidayTask",
+      "description": "Daily holiday task belonging to a holiday period.",
+      "type": "object",
+      "properties": {
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "instructions": { "type": "string", "maxLength": 2000 },
+        "dayNumber": { "type": "number" },
+        "taskDate": { "type": "string", "format": "date" },
+        "minTarget": { "type": "number" },
+        "targetUnit": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "submissionMethod": { "type": "string", "enum": ["checklist", "photo", "voice_note", "video_url", "text"] },
+        "deadline": { "type": "string", "format": "date-time" },
+        "requiresVerification": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["periodId", "title", "dayNumber", "taskDate", "minTarget", "targetUnit", "submissionMethod", "deadline", "requiresVerification", "isActive", "sortOrder", "createdAt"]
+    },
+    "TaskClassAssignment": {
+      "title": "TaskClassAssignment",
+      "description": "Mapping linking a holiday task to an eligible class.",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["taskId", "classId", "periodId", "createdAt"]
+    },
+    "TaskHadithDetail": {
+      "title": "TaskHadithDetail",
+      "description": "Structured Hadith item attached to a Hadith Murojaah task.",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hadithNumber": { "type": "number" },
+        "hadithTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "isSelected": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["taskId", "hadithNumber", "hadithTitle", "isSelected", "createdAt"]
+    },
+    "TaskSubmission": {
+      "title": "TaskSubmission",
+      "description": "Active submission record for a single student on a single task.",
+      "type": "object",
+      "properties": {
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetValue": { "type": "number" },
+        "realizationValue": { "type": "number" },
+        "textResponse": { "type": "string", "maxLength": 4000 },
+        "videoUrl": { "type": "string", "maxLength": 500 },
+        "evidenceKey": { "type": "string", "maxLength": 255 },
+        "baseScore": { "type": "number" },
+        "bonusScore": { "type": "number" },
+        "totalScore": { "type": "number" },
+        "verificationStatus": { "type": "string", "enum": ["auto_approved", "pending", "approved", "rejected"] },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["periodId", "taskId", "studentId", "classId", "targetValue", "realizationValue", "baseScore", "bonusScore", "totalScore", "verificationStatus", "submittedAt", "updatedAt"]
+    },
+    "SubmissionHistory": {
+      "title": "SubmissionHistory",
+      "description": "Immutable audit log of every submission creation, edit, verification, or deletion.",
+      "type": "object",
+      "properties": {
+        "submissionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "enum": ["created", "updated", "verified", "rejected", "deleted"] },
+        "previousRealization": { "type": "number" },
+        "newRealization": { "type": "number" },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["submissionId", "studentId", "taskId", "action", "createdAt"]
+    },
+    "DailyProgress": {
+      "title": "DailyProgress",
+      "description": "Computed daily completion and achievement metrics per student and date.",
+      "type": "object",
+      "properties": {
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskDate": { "type": "string", "format": "date" },
+        "dayNumber": { "type": "number" },
+        "totalTasks": { "type": "number" },
+        "completedTasks": { "type": "number" },
+        "completionPercent": { "type": "number" },
+        "bonusPoints": { "type": "number" },
+        "achievementScore": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["periodId", "studentId", "taskDate", "dayNumber", "totalTasks", "completedTasks", "completionPercent", "bonusPoints", "achievementScore", "updatedAt"]
+    },
+    "PeriodProgress": {
+      "title": "PeriodProgress",
+      "description": "Aggregated period completion and achievement score per student.",
+      "type": "object",
+      "properties": {
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "totalAssignedTasks": { "type": "number" },
+        "completedTasks": { "type": "number" },
+        "completionPercent": { "type": "number" },
+        "totalBonus": { "type": "number" },
+        "achievementScore": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["periodId", "studentId", "classId", "totalAssignedTasks", "completedTasks", "completionPercent", "totalBonus", "achievementScore", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admin_profiles/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminProfile" },
+      "description": "Administrator profiles keyed by verified Firebase Auth UID."
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Singleton application branding and scoring policy settings."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/ClassItem" },
+      "description": "Class records configured by admin."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Master student records."
+    },
+    "/holiday_periods/{periodId}": {
+      "schema": { "$ref": "#/entities/HolidayPeriod" },
+      "description": "Holiday journal periods."
+    },
+    "/holiday_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/HolidayTask" },
+      "description": "Daily tasks within holiday periods."
+    },
+    "/task_class_assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/TaskClassAssignment" },
+      "description": "Task-to-class eligibility links."
+    },
+    "/task_hadith_details/{detailId}": {
+      "schema": { "$ref": "#/entities/TaskHadithDetail" },
+      "description": "Hadith items assigned to Hadith tasks."
+    },
+    "/task_submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/TaskSubmission" },
+      "description": "Active submission per student and task."
+    },
+    "/submission_history/{historyId}": {
+      "schema": { "$ref": "#/entities/SubmissionHistory" },
+      "description": "Audit log of submission changes."
+    },
+    "/daily_progress/{progressId}": {
+      "schema": { "$ref": "#/entities/DailyProgress" },
+      "description": "Daily completion and achievement scores."
+    },
+    "/period_progress/{progressId}": {
+      "schema": { "$ref": "#/entities/PeriodProgress" },
+      "description": "Full-period summary metrics."
+    }
+  }
+}

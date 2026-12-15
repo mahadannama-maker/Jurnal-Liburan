@@ -1,0 +1,17 @@
+name = "jurnal-liburan-mahad-annama"
+compatibility_date = "2025-04-01"
+pages_build_output_dir = "dist"
+
+# Untuk deployment via GitHub -> Cloudflare Pages:
+# 1. Buat 1 D1 Database di Cloudflare Dashboard -> Storage & Databases -> D1 SQL Database
+# 2. Pada proyek Cloudflare Pages -> Settings -> Bindings -> Add:
+#    - Type: D1 database | Variable name: DB | pilih database D1 Anda
+# 3. (Opsional) Jika ingin memisahkan penyimpanan file foto/suara ke R2:
+#    - Buat R2 Bucket lalu tambah Binding Type: R2 bucket | Variable name: EVIDENCE_BUCKET
+#    - Jika tidak menambahkan R2, bukti foto terkompresi & rekaman suara otomatis tersimpan aman di D1.
+#
+# Jika memakai Wrangler CLI, isi database_id di bawah ini dan hapus tanda komentar:
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "jurnal-liburan-db"
+# database_id = "ISI_DENGAN_DATABASE_ID_D1_ANDA"

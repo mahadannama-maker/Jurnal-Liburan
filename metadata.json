@@ -1,0 +1,6 @@
+{
+  "name": "Jurnal Liburan Ma'had An-Nama'",
+  "description": "Aplikasi pengelolaan jurnal kegiatan santri selama liburan Ma'had An-Nama', meliputi periode fleksibel, pembagian tugas per kelas, pengumpulan bukti, penilaian otomatis, laporan, dan leaderboard.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

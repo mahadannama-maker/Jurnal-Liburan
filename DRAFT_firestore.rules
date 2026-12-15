@@ -1,0 +1,302 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn() && request.auth.token.email == 'mahad.annama2627@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admin_profiles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admin_profiles/$(request.auth.uid)).data.isActive == true
+      );
+    }
+
+    // Connection check document (read-only ping)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Entity Validators
+    function isValidAdminProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'isActive', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'isActive', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 255 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role in ['super_admin', 'admin'] &&
+        data.isActive is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAppSettings(data) {
+      return data.keys().hasAll(['appName', 'institutionName', 'allowManualName', 'defaultBonusPoints', 'deadlinePolicy', 'maxPhotoSizeKb', 'photoCompressionQuality', 'leaderboardEnabled', 'leaderboardNameFormat', 'updatedAt']) &&
+        data.keys().hasOnly(['appName', 'institutionName', 'logoUrl', 'allowManualName', 'defaultBonusPoints', 'deadlinePolicy', 'maxPhotoSizeKb', 'photoCompressionQuality', 'leaderboardEnabled', 'leaderboardNameFormat', 'activePeriodId', 'updatedAt']) &&
+        data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 120 &&
+        data.institutionName is string && data.institutionName.size() >= 1 && data.institutionName.size() <= 120 &&
+        (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 500)) &&
+        data.allowManualName is bool &&
+        data.defaultBonusPoints is number && data.defaultBonusPoints >= 0 && data.defaultBonusPoints <= 100 &&
+        data.deadlinePolicy in ['lock_after_deadline', 'allow_edit_before_verify', 'flexible'] &&
+        data.maxPhotoSizeKb is number && data.maxPhotoSizeKb >= 50 && data.maxPhotoSizeKb <= 10240 &&
+        data.photoCompressionQuality is number && data.photoCompressionQuality >= 0.1 && data.photoCompressionQuality <= 1.0 &&
+        data.leaderboardEnabled is bool &&
+        data.leaderboardNameFormat in ['full', 'abbreviated'] &&
+        (!('activePeriodId' in data) || (data.activePeriodId is string && data.activePeriodId.size() <= 128)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClassItem(data) {
+      return data.keys().hasAll(['name', 'sortOrder', 'isActive', 'createdAt']) &&
+        data.keys().hasOnly(['name', 'sortOrder', 'isActive', 'createdAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.isActive is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['fullName', 'classId', 'className', 'isManualEntry', 'isActive', 'createdAt']) &&
+        data.keys().hasOnly(['fullName', 'classId', 'className', 'isManualEntry', 'isActive', 'createdAt']) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        isValidId(data.classId) &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 80 &&
+        data.isManualEntry is bool &&
+        data.isActive is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidHolidayPeriod(data) {
+      return data.keys().hasAll(['name', 'academicYear', 'startDate', 'endDate', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['name', 'academicYear', 'startDate', 'endDate', 'description', 'bannerUrl', 'status', 'createdAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
+        data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 30 &&
+        data.startDate is string && data.startDate.size() == 10 &&
+        data.endDate is string && data.endDate.size() == 10 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+        (!('bannerUrl' in data) || (data.bannerUrl is string && data.bannerUrl.size() <= 500)) &&
+        data.status in ['draft', 'active', 'completed', 'archived'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidHolidayTask(data) {
+      return data.keys().hasAll(['periodId', 'title', 'dayNumber', 'taskDate', 'minTarget', 'targetUnit', 'submissionMethod', 'deadline', 'requiresVerification', 'isActive', 'sortOrder', 'createdAt']) &&
+        data.keys().hasOnly(['periodId', 'title', 'instructions', 'dayNumber', 'taskDate', 'minTarget', 'targetUnit', 'submissionMethod', 'deadline', 'requiresVerification', 'isActive', 'sortOrder', 'createdAt']) &&
+        isValidId(data.periodId) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        (!('instructions' in data) || (data.instructions is string && data.instructions.size() <= 2000)) &&
+        data.dayNumber is number && data.dayNumber >= 1 && data.dayNumber <= 365 &&
+        data.taskDate is string && data.taskDate.size() == 10 &&
+        data.minTarget is number && data.minTarget >= 1 && data.minTarget <= 10000 &&
+        data.targetUnit is string && data.targetUnit.size() >= 1 && data.targetUnit.size() <= 40 &&
+        data.submissionMethod in ['checklist', 'photo', 'voice_note', 'video_url', 'text'] &&
+        data.deadline is string && data.deadline.size() <= 40 &&
+        data.requiresVerification is bool &&
+        data.isActive is bool &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTaskClassAssignment(data) {
+      return data.keys().hasAll(['taskId', 'classId', 'periodId', 'createdAt']) &&
+        data.keys().hasOnly(['taskId', 'classId', 'periodId', 'createdAt']) &&
+        isValidId(data.taskId) &&
+        isValidId(data.classId) &&
+        isValidId(data.periodId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTaskHadithDetail(data) {
+      return data.keys().hasAll(['taskId', 'hadithNumber', 'hadithTitle', 'isSelected', 'createdAt']) &&
+        data.keys().hasOnly(['taskId', 'hadithNumber', 'hadithTitle', 'isSelected', 'createdAt']) &&
+        isValidId(data.taskId) &&
+        data.hadithNumber is number && data.hadithNumber >= 1 && data.hadithNumber <= 1000 &&
+        data.hadithTitle is string && data.hadithTitle.size() >= 1 && data.hadithTitle.size() <= 160 &&
+        data.isSelected is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTaskSubmission(data) {
+      return data.keys().hasAll(['periodId', 'taskId', 'studentId', 'classId', 'targetValue', 'realizationValue', 'baseScore', 'bonusScore', 'totalScore', 'verificationStatus', 'submittedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['periodId', 'taskId', 'studentId', 'classId', 'targetValue', 'realizationValue', 'textResponse', 'videoUrl', 'evidenceKey', 'baseScore', 'bonusScore', 'totalScore', 'verificationStatus', 'submittedAt', 'updatedAt']) &&
+        isValidId(data.periodId) &&
+        isValidId(data.taskId) &&
+        isValidId(data.studentId) &&
+        isValidId(data.classId) &&
+        data.targetValue is number && data.targetValue >= 1 &&
+        data.realizationValue is number && data.realizationValue >= 0 &&
+        (!('textResponse' in data) || (data.textResponse is string && data.textResponse.size() <= 4000)) &&
+        (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 500)) &&
+        (!('evidenceKey' in data) || (data.evidenceKey is string && data.evidenceKey.size() <= 255)) &&
+        data.baseScore is number && data.baseScore >= 0 && data.baseScore <= 100 &&
+        data.bonusScore is number && data.bonusScore >= 0 && data.bonusScore <= 100 &&
+        data.totalScore is number && data.totalScore >= 0 && data.totalScore <= 200 &&
+        data.verificationStatus in ['auto_approved', 'pending', 'approved', 'rejected'] &&
+        data.submittedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubmissionHistory(data) {
+      return data.keys().hasAll(['submissionId', 'studentId', 'taskId', 'action', 'createdAt']) &&
+        data.keys().hasOnly(['submissionId', 'studentId', 'taskId', 'action', 'previousRealization', 'newRealization', 'note', 'createdAt']) &&
+        isValidId(data.submissionId) &&
+        isValidId(data.studentId) &&
+        isValidId(data.taskId) &&
+        data.action in ['created', 'updated', 'verified', 'rejected', 'deleted'] &&
+        (!('previousRealization' in data) || data.previousRealization is number) &&
+        (!('newRealization' in data) || data.newRealization is number) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDailyProgress(data) {
+      return data.keys().hasAll(['periodId', 'studentId', 'taskDate', 'dayNumber', 'totalTasks', 'completedTasks', 'completionPercent', 'bonusPoints', 'achievementScore', 'updatedAt']) &&
+        data.keys().hasOnly(['periodId', 'studentId', 'taskDate', 'dayNumber', 'totalTasks', 'completedTasks', 'completionPercent', 'bonusPoints', 'achievementScore', 'updatedAt']) &&
+        isValidId(data.periodId) &&
+        isValidId(data.studentId) &&
+        data.taskDate is string && data.taskDate.size() == 10 &&
+        data.dayNumber is number && data.dayNumber >= 1 &&
+        data.totalTasks is number && data.totalTasks >= 0 &&
+        data.completedTasks is number && data.completedTasks >= 0 &&
+        data.completionPercent is number && data.completionPercent >= 0 && data.completionPercent <= 100 &&
+        data.bonusPoints is number && data.bonusPoints >= 0 &&
+        data.achievementScore is number && data.achievementScore >= 0 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPeriodProgress(data) {
+      return data.keys().hasAll(['periodId', 'studentId', 'classId', 'totalAssignedTasks', 'completedTasks', 'completionPercent', 'totalBonus', 'achievementScore', 'updatedAt']) &&
+        data.keys().hasOnly(['periodId', 'studentId', 'classId', 'totalAssignedTasks', 'completedTasks', 'completionPercent', 'totalBonus', 'achievementScore', 'updatedAt']) &&
+        isValidId(data.periodId) &&
+        isValidId(data.studentId) &&
+        isValidId(data.classId) &&
+        data.totalAssignedTasks is number && data.totalAssignedTasks >= 0 &&
+        data.completedTasks is number && data.completedTasks >= 0 &&
+        data.completionPercent is number && data.completionPercent >= 0 && data.completionPercent <= 100 &&
+        data.totalBonus is number && data.totalBonus >= 0 &&
+        data.achievementScore is number && data.achievementScore >= 0 &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collections
+    match /admin_profiles/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(adminUid) && isValidAdminProfile(incoming()) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(adminUid) && isValidAdminProfile(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt;
+      allow delete: if isBootstrapAdmin() && isValidId(adminUid) && adminUid != request.auth.uid;
+    }
+
+    match /app_settings/{settingId} {
+      allow get: if isAdmin() && isValidId(settingId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(settingId) && isValidAppSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(settingId) && isValidAppSettings(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /classes/{classId} {
+      allow get: if isAdmin() && isValidId(classId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(classId) && isValidClassItem(incoming()) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(classId) && isValidClassItem(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(classId);
+    }
+
+    match /students/{studentId} {
+      allow get: if isAdmin() && isValidId(studentId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(studentId) && isValidStudent(incoming()) && exists(/databases/$(database)/documents/classes/$(incoming().classId)) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(studentId) && isValidStudent(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(studentId);
+    }
+
+    match /holiday_periods/{periodId} {
+      allow get: if isAdmin() && isValidId(periodId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(periodId) && isValidHolidayPeriod(incoming()) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(periodId) && isValidHolidayPeriod(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(periodId);
+    }
+
+    match /holiday_tasks/{taskId} {
+      allow get: if isAdmin() && isValidId(taskId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(taskId) && isValidHolidayTask(incoming()) && exists(/databases/$(database)/documents/holiday_periods/$(incoming().periodId)) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(taskId) && isValidHolidayTask(incoming()) && incoming().periodId == existing().periodId && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(taskId);
+    }
+
+    match /task_class_assignments/{assignmentId} {
+      allow get: if isAdmin() && isValidId(assignmentId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(assignmentId) && isValidTaskClassAssignment(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(assignmentId);
+    }
+
+    match /task_hadith_details/{detailId} {
+      allow get: if isAdmin() && isValidId(detailId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(detailId) && isValidTaskHadithDetail(incoming()) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(detailId) && isValidTaskHadithDetail(incoming()) && incoming().taskId == existing().taskId && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(detailId);
+    }
+
+    match /task_submissions/{submissionId} {
+      allow get: if isAdmin() && isValidId(submissionId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(submissionId) && isValidTaskSubmission(incoming()) && incoming().submittedAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(submissionId) && isValidTaskSubmission(incoming()) && incoming().submittedAt == existing().submittedAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(submissionId);
+    }
+
+    match /submission_history/{historyId} {
+      allow get: if isAdmin() && isValidId(historyId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(historyId) && isValidSubmissionHistory(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /daily_progress/{progressId} {
+      allow get: if isAdmin() && isValidId(progressId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(progressId) && isValidDailyProgress(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(progressId) && isValidDailyProgress(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(progressId);
+    }
+
+    match /period_progress/{progressId} {
+      allow get: if isAdmin() && isValidId(progressId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(progressId) && isValidPeriodProgress(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(progressId) && isValidPeriodProgress(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(progressId);
+    }
+  }
+}

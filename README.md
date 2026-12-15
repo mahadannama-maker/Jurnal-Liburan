@@ -47,35 +47,33 @@ git push -u origin main
 
 ---
 
-## Langkah Deploy di Cloudflare Pages (Siap Running)
+## Langkah Deploy di Cloudflare (Workers & Pages -> GitHub)
 
-Proyek ini sudah dilengkapi **Cloudflare Pages Functions** (`functions/api/[[path]].ts`) dan `wrangler.toml` yang terhubung ke **Cloudflare D1** (otomatis membuat tabel dan data awal saat pertama kali diakses).
+Proyek ini sudah dikonfigurasi untuk **Cloudflare Workers + Static Assets** (`src/worker.ts` & `wrangler.toml`) yang terhubung ke **Cloudflare D1** (otomatis membuat tabel dan data awal saat pertama kali diakses).
 
 ### 1. Buat Database Cloudflare D1
 1. Masuk ke [Cloudflare Dashboard](https://dash.cloudflare.com/).
 2. Buka menu **Storage & Databases -> D1 SQL Database -> Create**.
 3. Beri nama misalnya `jurnal-liburan-db`, pilih lokasi terdekat (mis. **APAC**), lalu klik **Create**.
 
-### 2. Hubungkan GitHub ke Cloudflare Pages
-1. Buka **Compute (Workers & Pages) -> Create -> Pages -> Connect to Git**.
-2. Pilih repository GitHub Anda, lalu klik **Begin setup**.
-3. Isi pengaturan build:
-   - **Framework preset**: `None` (atau `Vite`)
+### 2. Hubungkan GitHub di Cloudflare
+1. Buka **Compute (Workers & Pages) -> Create -> Import a repository** (hubungkan ke GitHub Anda).
+2. Gunakan konfigurasi default:
    - **Build command**: `npm run build`
-   - **Build output directory**: `dist`
-4. Klik **Save and Deploy** (deploy pertama mungkin memberi pesan agar binding `DB` ditambahkan terlebih dahulu).
+   - **Deploy command**: `npx wrangler deploy`
+3. Klik **Deploy**.
 
 ### 3. Pasang Binding Database (`DB`)
-1. Buka proyek Pages Anda -> **Settings -> Bindings -> Add**.
+1. Buka proyek Anda di Cloudflare -> **Settings -> Bindings -> Add**.
 2. Pilih **D1 database**:
    - **Variable name**: `DB` (wajib persis huruf besar `DB`)
    - **D1 database**: pilih `jurnal-liburan-db`
-   - Simpan (untuk Production dan Preview).
+   - Simpan perubahan.
 3. *(Opsional)* Untuk menyimpan foto/rekaman suara di R2 alih-alih D1: buat bucket R2 lalu tambahkan binding **R2 bucket** dengan Variable name `EVIDENCE_BUCKET`. Jika tidak ditambahkan, bukti tetap tersimpan otomatis di D1.
 4. *(Opsional)* Di **Settings -> Variables and Secrets**, Anda dapat menambahkan:
    - `ADMIN_PASSCODE` (jika ingin passcode admin ditentukan via env; jika dikosongkan, admin bisa langsung mengatur passcode pertama kali lewat layar Portal Admin).
    - `SESSION_SECRET` (string acak 32+ karakter untuk penandatanganan token sesi).
-5. Buka tab **Deployments -> Retry deployment** agar binding aktif.
+5. Buka tab **Deployments -> Retry deployment** (atau deploy ulang) agar binding aktif.
 
 ---
 

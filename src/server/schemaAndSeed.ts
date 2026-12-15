@@ -1,4 +1,4 @@
-import type { DbAdapter } from './dbAdapter.ts';
+import type { BatchStatement, DbAdapter } from './dbAdapter.ts';
 import { recalculateAllPeriods } from './scoring.ts';
 import { newId } from './webCryptoAuth.ts';
 
@@ -172,18 +172,16 @@ const initializedDbs = new WeakSet<DbAdapter>();
 const initInFlight = new WeakMap<DbAdapter, Promise<void>>();
 
 async function runSchemaAndSeed(db: DbAdapter): Promise<void> {
-  for (const stmt of SCHEMA_STATEMENTS) {
-    await db.run(stmt);
-  }
+  await db.batch(SCHEMA_STATEMENTS.map((sql) => ({ sql })));
 
   // Safe migration for existing evidence_files table missing data_base64
   try {
     const cols = await db.all<{ name: string }>('PRAGMA table_info(evidence_files)');
-    if (!cols.some((c) => c.name === 'data_base64')) {
+    if (cols.length > 0 && !cols.some((c) => c.name === 'data_base64')) {
       await db.run("ALTER TABLE evidence_files ADD COLUMN data_base64 TEXT NOT NULL DEFAULT ''");
     }
   } catch {
-    // ignore if already present
+    // ignore if unsupported or already present
   }
 
   const row = await db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM classes');
@@ -193,71 +191,77 @@ async function runSchemaAndSeed(db: DbAdapter): Promise<void> {
 
   const now = new Date().toISOString();
   const today = now.slice(0, 10);
-
-  await db.run(
-    `INSERT OR IGNORE INTO admin_profiles (id, email, display_name, role, is_active, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    'admin_mahad_root',
-    'mahad.annama2627@gmail.com',
-    "Admin Utama Ma'had An-Nama'",
-    'super_admin',
-    1,
-    now,
-  );
-
   const activePeriodId = 'per_sem_ganjil_1448';
   const pastPeriodId = 'per_akhir_tahun_1447';
 
-  await db.run(
-    `INSERT OR IGNORE INTO holiday_periods (id, name, academic_year, start_date, end_date, description, banner_url, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    activePeriodId,
-    'Liburan Semester Ganjil 1448 H',
-    '2026/2027',
-    today,
-    addDaysIso(today, 13),
-    "Program pemantauan murojaah Al-Qur'an, hadits, nazham, kosakata bahasa Arab, dan ibadah harian santri selama masa liburan semester.",
-    '/src/assets/images/period_banner_ramadhan_1797348313601.jpg',
-    'active',
-    now,
-  );
-
-  await db.run(
-    `INSERT OR IGNORE INTO holiday_periods (id, name, academic_year, start_date, end_date, description, banner_url, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    pastPeriodId,
-    'Liburan Akhir Tahun 1447 H',
-    '2025/2026',
-    addDaysIso(today, -90),
-    addDaysIso(today, -76),
-    'Arsip jurnal kegiatan liburan akhir tahun ajaran sebelumnya.',
-    '/src/assets/images/period_banner_semester_1797348314971.jpg',
-    'completed',
-    now,
-  );
-
-  await db.run(
-    `INSERT OR IGNORE INTO app_settings (
-      id, app_name, institution_name, logo_url, allow_manual_name,
-      default_bonus_points, deadline_policy, max_photo_size_kb,
-      photo_compression_quality, leaderboard_enabled, leaderboard_name_format,
-      active_period_id, allowed_methods_json, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    'global',
-    "JURNAL LIBURAN MA'HAD AN-NAMA'",
-    "Ma'had An-Nama'",
-    '/src/assets/images/mahad_logo_emblem_1797348313136.jpg',
-    1,
-    10,
-    'allow_edit_before_verify',
-    512,
-    0.75,
-    1,
-    'full',
-    activePeriodId,
-    JSON.stringify(['checklist', 'photo', 'voice_note', 'video_url', 'text']),
-    now,
-  );
+  const seedStmts: BatchStatement[] = [
+    {
+      sql: `INSERT OR IGNORE INTO admin_profiles (id, email, display_name, role, is_active, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)`,
+      params: [
+        'admin_mahad_root',
+        'mahad.annama2627@gmail.com',
+        "Admin Utama Ma'had An-Nama'",
+        'super_admin',
+        1,
+        now,
+      ],
+    },
+    {
+      sql: `INSERT OR IGNORE INTO holiday_periods (id, name, academic_year, start_date, end_date, description, banner_url, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [
+        activePeriodId,
+        'Liburan Semester Ganjil 1448 H',
+        '2026/2027',
+        today,
+        addDaysIso(today, 13),
+        "Program pemantauan murojaah Al-Qur'an, hadits, nazham, kosakata bahasa Arab, dan ibadah harian santri selama masa liburan semester.",
+        '/src/assets/images/period_banner_ramadhan_1797348313601.jpg',
+        'active',
+        now,
+      ],
+    },
+    {
+      sql: `INSERT OR IGNORE INTO holiday_periods (id, name, academic_year, start_date, end_date, description, banner_url, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [
+        pastPeriodId,
+        'Liburan Akhir Tahun 1447 H',
+        '2025/2026',
+        addDaysIso(today, -90),
+        addDaysIso(today, -76),
+        'Arsip jurnal kegiatan liburan akhir tahun ajaran sebelumnya.',
+        '/src/assets/images/period_banner_semester_1797348314971.jpg',
+        'completed',
+        now,
+      ],
+    },
+    {
+      sql: `INSERT OR IGNORE INTO app_settings (
+              id, app_name, institution_name, logo_url, allow_manual_name,
+              default_bonus_points, deadline_policy, max_photo_size_kb,
+              photo_compression_quality, leaderboard_enabled, leaderboard_name_format,
+              active_period_id, allowed_methods_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [
+        'global',
+        "JURNAL LIBURAN MA'HAD AN-NAMA'",
+        "Ma'had An-Nama'",
+        '/src/assets/images/mahad_logo_emblem_1797348313136.jpg',
+        1,
+        10,
+        'allow_edit_before_verify',
+        512,
+        0.75,
+        1,
+        'full',
+        activePeriodId,
+        JSON.stringify(['checklist', 'photo', 'voice_note', 'video_url', 'text']),
+        now,
+      ],
+    },
+  ];
 
   const classesSeed = [
     { id: 'cls_4sd', name: 'Kelas 4 SD', sortOrder: 1 },
@@ -269,13 +273,10 @@ async function runSchemaAndSeed(db: DbAdapter): Promise<void> {
   ];
 
   for (const cls of classesSeed) {
-    await db.run(
-      'INSERT OR IGNORE INTO classes (id, name, sort_order, is_active, created_at) VALUES (?, ?, ?, 1, ?)',
-      cls.id,
-      cls.name,
-      cls.sortOrder,
-      now,
-    );
+    seedStmts.push({
+      sql: 'INSERT OR IGNORE INTO classes (id, name, sort_order, is_active, created_at) VALUES (?, ?, ?, 1, ?)',
+      params: [cls.id, cls.name, cls.sortOrder, now],
+    });
   }
 
   const studentsSeed = [
@@ -290,13 +291,10 @@ async function runSchemaAndSeed(db: DbAdapter): Promise<void> {
   ];
 
   for (const s of studentsSeed) {
-    await db.run(
-      'INSERT OR IGNORE INTO students (id, full_name, class_id, is_manual_entry, is_active, created_at) VALUES (?, ?, ?, 0, 1, ?)',
-      s.id,
-      s.fullName,
-      s.classId,
-      now,
-    );
+    seedStmts.push({
+      sql: 'INSERT OR IGNORE INTO students (id, full_name, class_id, is_manual_entry, is_active, created_at) VALUES (?, ?, ?, 0, 1, ?)',
+      params: [s.id, s.fullName, s.classId, now],
+    });
   }
 
   const allClassIds = classesSeed.map((c) => c.id);
@@ -475,45 +473,40 @@ async function runSchemaAndSeed(db: DbAdapter): Promise<void> {
   ];
 
   for (const t of tasksSeed) {
-    await db.run(
-      `INSERT OR IGNORE INTO holiday_tasks (
+    seedStmts.push({
+      sql: `INSERT OR IGNORE INTO holiday_tasks (
         id, period_id, title, instructions, day_number, task_date,
         min_target, target_unit, submission_method, deadline,
         requires_verification, is_active, sort_order, vocabulary_json, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-      t.id,
-      t.periodId,
-      t.title,
-      t.instructions,
-      t.dayNumber,
-      t.taskDate,
-      t.minTarget,
-      t.targetUnit,
-      t.submissionMethod,
-      t.deadline,
-      t.requiresVerification,
-      t.sortOrder,
-      JSON.stringify(t.vocab),
-      now,
-    );
-    for (const cid of t.classes) {
-      await db.run(
-        'INSERT OR IGNORE INTO task_class_assignments (id, task_id, class_id, created_at) VALUES (?, ?, ?, ?)',
-        newId('tca'),
+      params: [
         t.id,
-        cid,
+        t.periodId,
+        t.title,
+        t.instructions,
+        t.dayNumber,
+        t.taskDate,
+        t.minTarget,
+        t.targetUnit,
+        t.submissionMethod,
+        t.deadline,
+        t.requiresVerification,
+        t.sortOrder,
+        JSON.stringify(t.vocab),
         now,
-      );
+      ],
+    });
+    for (const cid of t.classes) {
+      seedStmts.push({
+        sql: 'INSERT OR IGNORE INTO task_class_assignments (id, task_id, class_id, created_at) VALUES (?, ?, ?, ?)',
+        params: [newId('tca'), t.id, cid, now],
+      });
     }
     for (const h of t.hadiths) {
-      await db.run(
-        'INSERT OR IGNORE INTO task_hadith_details (id, task_id, hadith_number, hadith_title, is_selected, created_at) VALUES (?, ?, ?, ?, 1, ?)',
-        newId('thd'),
-        t.id,
-        h.num,
-        h.title,
-        now,
-      );
+      seedStmts.push({
+        sql: 'INSERT OR IGNORE INTO task_hadith_details (id, task_id, hadith_number, hadith_title, is_selected, created_at) VALUES (?, ?, ?, ?, 1, ?)',
+        params: [newId('thd'), t.id, h.num, h.title, now],
+      });
     }
   }
 
@@ -598,36 +591,34 @@ async function runSchemaAndSeed(db: DbAdapter): Promise<void> {
   ];
 
   for (const sub of sampleSubs) {
-    await db.run(
-      `INSERT OR IGNORE INTO task_submissions (
+    seedStmts.push({
+      sql: `INSERT OR IGNORE INTO task_submissions (
         id, period_id, task_id, student_id, class_id, target_value, realization_value,
         text_response, video_url, evidence_key, evidence_mime, base_score, bonus_score, total_score,
         verification_status, admin_note, submitted_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', '', 0, 0, 0, ?, '', ?, ?)`,
-      sub.id,
-      sub.periodId,
-      sub.taskId,
-      sub.studentId,
-      sub.classId,
-      sub.target,
-      sub.real,
-      sub.text,
-      sub.status,
-      now,
-      now,
-    );
-    await db.run(
-      `INSERT OR IGNORE INTO submission_history (id, submission_id, student_id, task_id, action, previous_realization, new_realization, note, created_at)
-       VALUES (?, ?, ?, ?, 'created', NULL, ?, 'Pengumpulan awal tercatat', ?)`,
-      newId('hist'),
-      sub.id,
-      sub.studentId,
-      sub.taskId,
-      sub.real,
-      now,
-    );
+      params: [
+        sub.id,
+        sub.periodId,
+        sub.taskId,
+        sub.studentId,
+        sub.classId,
+        sub.target,
+        sub.real,
+        sub.text,
+        sub.status,
+        now,
+        now,
+      ],
+    });
+    seedStmts.push({
+      sql: `INSERT OR IGNORE INTO submission_history (id, submission_id, student_id, task_id, action, previous_realization, new_realization, note, created_at)
+            VALUES (?, ?, ?, ?, 'created', NULL, ?, 'Pengumpulan awal tercatat', ?)`,
+      params: [newId('hist'), sub.id, sub.studentId, sub.taskId, sub.real, now],
+    });
   }
 
+  await db.batch(seedStmts);
   await recalculateAllPeriods(db);
 }
 

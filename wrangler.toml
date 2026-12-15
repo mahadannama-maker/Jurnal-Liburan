@@ -1,4 +1,4 @@
-name = "jurnal-liburan-mahad-annama"
+name = "jurnal-liburan"
 main = "src/worker.ts"
 compatibility_date = "2025-04-01"
 
@@ -8,13 +8,19 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
-# Di Cloudflare Dashboard -> Workers & Pages -> Settings -> Bindings -> Add:
-# 1. Wajib: Type = D1 database | Variable name = DB | pilih database D1 Anda
-# 2. Opsional: Type = R2 bucket | Variable name = EVIDENCE_BUCKET
-#    (Jika tanpa R2, bukti foto/rekaman suara otomatis tersimpan di D1.)
+# WAJIB untuk Cloudflare Workers Builds (`npx wrangler deploy`):
+# Karena `wrangler.toml` mengatur konfigurasi Worker, binding D1 HARUS ditulis di sini
+# agar tidak hilang setiap kali deploy dari GitHub.
 #
-# Jika memakai Wrangler CLI secara manual, hapus komentar di bawah dan isi database_id:
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "jurnal-liburan-db"
-# database_id = "ISI_DENGAN_DATABASE_ID_D1_ANDA"
+# Cara mengisi:
+# 1. Buka Cloudflare Dashboard -> Storage & Databases -> D1 SQL Database
+# 2. Klik database Anda, lalu salin Name & Database ID ke dua baris di bawah ini:
+[[d1_databases]]
+binding = "DB"
+database_name = "jurnal-liburan-db"
+database_id = "e71e7641-a02e-4225-834a-0d623a5e6f05"
+
+# Opsional: Jika ingin memakai R2 untuk foto/rekaman suara, hapus komentar di bawah:
+# [[r2_buckets]]
+# binding = "EVIDENCE_BUCKET"
+# bucket_name = "jurnal-liburan-evidence"

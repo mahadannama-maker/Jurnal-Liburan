@@ -1,7 +1,13 @@
+export interface BatchStatement {
+  sql: string;
+  params?: unknown[];
+}
+
 export interface DbAdapter {
   get<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T | undefined>;
   all<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T[]>;
   run(sql: string, ...params: unknown[]): Promise<{ changes: number }>;
+  batch(statements: BatchStatement[]): Promise<void>;
   exec(sql: string): Promise<void>;
 }
 
@@ -20,6 +26,7 @@ export interface D1PreparedStatementLike {
 
 export interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
+  batch(statements: D1PreparedStatementLike[]): Promise<unknown[]>;
   exec(query: string): Promise<unknown>;
 }
 
@@ -65,6 +72,18 @@ export function createD1Adapter(d1: D1DatabaseLike): DbAdapter {
       const res = await bound.run();
       return { changes: Number(res.meta?.changes ?? 0) };
     },
+    async batch(statements: BatchStatement[]): Promise<void> {
+      if (statements.length === 0) return;
+      const chunkSize = 80;
+      for (let i = 0; i < statements.length; i += chunkSize) {
+        const chunk = statements.slice(i, i + chunkSize).map((item) => {
+          const stmt = d1.prepare(item.sql);
+          const params = item.params ?? [];
+          return params.length > 0 ? stmt.bind(...params.map(normalizeParam)) : stmt;
+        });
+        await d1.batch(chunk);
+      }
+    },
     async exec(sql: string): Promise<void> {
       await d1.exec(sql);
     },
@@ -97,7 +116,6 @@ export function createCloudflareEvidenceStore(db: DbAdapter, r2?: R2BucketLike):
         await r2.put(fileKey, bytes, { httpMetadata: { contentType: mimeType } });
         return;
       }
-      // Fallback: persist compressed/small evidence directly inside D1 row if R2 is not bound
       const b64 = uint8ToBase64(bytes);
       await db.run('UPDATE evidence_files SET data_base64 = ? WHERE file_key = ?', b64, fileKey);
     },

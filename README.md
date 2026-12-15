@@ -63,17 +63,16 @@ Proyek ini sudah dikonfigurasi untuk **Cloudflare Workers + Static Assets** (`sr
    - **Deploy command**: `npx wrangler deploy`
 3. Klik **Deploy**.
 
-### 3. Pasang Binding Database (`DB`)
-1. Buka proyek Anda di Cloudflare -> **Settings -> Bindings -> Add**.
-2. Pilih **D1 database**:
-   - **Variable name**: `DB` (wajib persis huruf besar `DB`)
-   - **D1 database**: pilih `jurnal-liburan-db`
-   - Simpan perubahan.
-3. *(Opsional)* Untuk menyimpan foto/rekaman suara di R2 alih-alih D1: buat bucket R2 lalu tambahkan binding **R2 bucket** dengan Variable name `EVIDENCE_BUCKET`. Jika tidak ditambahkan, bukti tetap tersimpan otomatis di D1.
-4. *(Opsional)* Di **Settings -> Variables and Secrets**, Anda dapat menambahkan:
-   - `ADMIN_PASSCODE` (jika ingin passcode admin ditentukan via env; jika dikosongkan, admin bisa langsung mengatur passcode pertama kali lewat layar Portal Admin).
-   - `SESSION_SECRET` (string acak 32+ karakter untuk penandatanganan token sesi).
-5. Buka tab **Deployments -> Retry deployment** (atau deploy ulang) agar binding aktif.
+### 3. Pasang Binding Database (`DB`) di `wrangler.toml`
+Karena `npx wrangler deploy` membaca binding dari `wrangler.toml`, tuliskan **Name** dan **Database ID** D1 Anda pada bagian `[[d1_databases]]` di file `wrangler.toml`:
+```toml
+[[d1_databases]]
+binding = "DB"
+database_name = "NAMA_DATABASE_D1_ANDA"
+database_id = "PASTE_DATABASE_ID_D1_ANDA"
+```
+Lalu `git push` ke GitHub—Cloudflare akan otomatis mendeteksi `env.DB` saat deploy.
+- *(Opsional)* Di **Settings -> Variables and Secrets**, Anda dapat menambahkan `ADMIN_PASSCODE` dan `SESSION_SECRET` (atau biarkan kosong agar passcode dapat dibuat langsung di layar Portal Admin).
 
 ---
 

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import { base64ToUint8, type DbAdapter, type EvidenceStore } from './dbAdapter.ts';
+import { base64ToUint8, type BatchStatement, type DbAdapter, type EvidenceStore } from './dbAdapter.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const EVIDENCE_DIR = path.join(DATA_DIR, 'evidence');
@@ -43,6 +43,19 @@ export function createNodeDbAdapter(): DbAdapter {
     async run(sql: string, ...params: unknown[]): Promise<{ changes: number }> {
       const info = sqlite.prepare(sql).run(...params.map(toSqlInput));
       return { changes: Number(info.changes ?? 0) };
+    },
+    async batch(statements: BatchStatement[]): Promise<void> {
+      if (statements.length === 0) return;
+      sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        for (const item of statements) {
+          sqlite.prepare(item.sql).run(...(item.params ?? []).map(toSqlInput));
+        }
+        sqlite.exec('COMMIT');
+      } catch (err) {
+        sqlite.exec('ROLLBACK');
+        throw err;
+      }
     },
     async exec(sql: string): Promise<void> {
       sqlite.exec(sql);

@@ -1,0 +1,36 @@
+id,nama,username,password,role,halaqah,no_hp1,no_hp2,kelas,nama_orang_tua
+USR-001,Super Admin,123456,123456,admin,-,,,-,-
+USR-002,Admin Hafalan Lainnya,admin_hafalan,admin_hafalan,admin_hafalan,,,,-,-
+USR-003,Admin Keuangan,admin_keuangan,admin_keuangan,admin_keuangan,,,,-,-
+USR-004,Admin Perizinan,admin_perizinan,admin_perizinan,admin_perizinan,,,,-,-
+USR-006,Ustadz Abdullah,u.abdullah,123456,guru,Halaqah Ust Abdullah,,,-,-
+USR-005,Ustadz Andi,121212,123456,guru,Kelas Dummy,,,-,-
+USR-007,Ustadz Rido,u.rido,123456,guru,Halaqah Ust Rido,,,-,-
+USR-008,Ustadz Safara,u.safara,123456,guru,Halaqah Ust Safara,,,-,-
+USR-009,Ustadz Umar,u.umar,123456,guru,Halaqah Ust Umar,,,-,-
+SNT-024,Abdullah Al Fattah,SNT-024,123456,siswa,Halaqah Ust Rido,08113645589,082245524506,Kelas 7,Pak Aries
+SNT-009,Ahmad Nicholas Arkana Widyanto,SNT-009,123456,siswa,Halaqah Ust Abdullah,082331482010,,Kelas 8,Pak Dani
+SNT-010,Ahsan Yusuf Damar Mustika,SNT-010,123456,siswa,Halaqah Ust Safara,085259378800,081335294978,Kelas 8,Bu Anindita
+SNT-001,Akhdan Naufal Nayif Daeng,SNT-001,123456,siswa,Halaqah Ust Rido,082339414262,,Kelas 9,Pak Usman
+SNT-011,Akhtar Shidqi Ardiona,SNT-011,123456,siswa,Halaqah Ust Umar,081317787780 (Bunda),,Kelas 8,Pak Cahyo
+SNT-012,Akira Ahmad Deedat,SNT-012,123456,siswa,Halaqah Ust Abdullah,082335364832,082335364832,Kelas 8,Pak Kukuh Santoso
+SNT-002,Andromeda Asmara,SNT-002,123456,siswa,Halaqah Ust Safara,085777897667,085791811130,Kelas 9,Bu Ning Khotimah
+SNT-003,Daffa Sufyaan Kamiil,SNT-003,123456,siswa,Halaqah Ust Rido,085706615069,,Kelas 9,Bu Rita
+SNT-013,Fadhil Irsyad Muhammad,SNT-013,123456,siswa,Halaqah Ust Umar,081332474893,,Kelas 8,Pak Salahudin
+SNT-014,Faeyza Ahmad Barra A.Z.F,SNT-014,123456,siswa,Halaqah Ust Safara,08986343935,081217896419,Kelas 8,Pak Barokah
+SNT-004,Faeyza Alvian Djajasinga,SNT-004,123456,siswa,Halaqah Ust Safara,08986343935,081217896419,Kelas 9,Bu Novi
+SNT-005,Hans Ramadhan Tristian Parama,SNT-005,123456,siswa,Halaqah Ust Safara,081333710208,085236607919,Kelas 9,Bu Kurnia
+SNT-007,M. Syafiq Al Khawarismi,SNT-007,123456,siswa,Halaqah Ust Umar,085755345517,085646793369,Kelas 9,Pak Syaifudin
+SNT-015,Maher Hisyam Abdullah Alkatiri,SNT-015,123456,siswa,Halaqah Ust Abdullah,081239502038,081236788115,Kelas 8,Bu Rakhmi
+SNT-006,Muhammad,SNT-006,123456,siswa,Halaqah Ust Umar,081259013248,,Kelas 9,Bu Lusiana
+SNT-016,Muhammad Akhtar Al Ehsan,SNT-016,123456,siswa,Halaqah Ust Abdullah,08139170204,08139170204,Kelas 8,Pak Abdullah
+SNT-025,Muhammad Alzam Razky Al Ghafiqi,SNT-025,123456,siswa,Halaqah Ust Rido,082277224614,,Kelas 7,Pak Ismala
+SNT-017,Muhammad Athallah Sultansyah,SNT-017,123456,siswa,Halaqah Ust Umar,0851-8465-9595,0813-8797-343,Kelas 8,Bu Nilam
+SNT-018,Muhammad Azmi Fauzan Muhyiddin,SNT-018,123456,siswa,Halaqah Ust Abdullah,087841345615,,Kelas 8,Pak Farhan
+SNT-019,Muhammad Danish Naufal El Haq,SNT-019,123456,siswa,Halaqah Ust Umar,085707802573,085707802573,Kelas 8,Pak Dani
+SNT-020,Muhammad Gibran Athar Romadhon,SNT-020,123456,siswa,Halaqah Ust Umar,085850406407,,Kelas 8,Pak Akhirul Romadhon
+SNT-021,Muhammad Raziq Haidar,SNT-021,123456,siswa,Halaqah Ust Safara,085258055015,085334882516,Kelas 8,Pak Andi
+SNT-022,Rakha Ardiansyah,SNT-022,123456,siswa,Halaqah Ust Rido,081235060675,0877-3118-4910,Kelas 8,Pak Yusriel
+SNT-026,Raziq Hanan Fahrizal,SNT-026,123456,siswa,Halaqah Ust Rido,08117740909,08117740808 (ayah) ,Kelas 7,Bu Binar
+SNT-008,Saif Kafeela Al Islam,SNT-008,123456,siswa,Halaqah Ust Safara,081331211221,,Kelas 9,Pak Endy
+SNT-023,Syauqi Arkan,SNT-023,123456,siswa,Halaqah Ust Abdullah,081271461926,081357312234,Kelas 8,Pak Edhi

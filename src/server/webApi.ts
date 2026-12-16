@@ -1,5 +1,8 @@
 import firebaseConfig from '../../firebase-applet-config.json';
+import { getQuranSurah } from '../data/quranSurahs.ts';
+import type { SubmissionMeta } from '../types/domain.ts';
 import { base64ToUint8, type BatchStatement, type DbAdapter, type EvidenceStore } from './dbAdapter.ts';
+import { normalizePhoneNumber, phonesMatch } from './phoneUtils.ts';
 import { ensureDatabaseReady } from './schemaAndSeed.ts';
 import { recalculateAllForPeriod, recalculateAllPeriods, recalculateStudentProgress } from './scoring.ts';
 import {
@@ -149,6 +152,18 @@ function mapPeriod(r: Record<string, unknown>) {
 }
 
 function mapSubmission(r: Record<string, unknown>) {
+  let submissionMeta: SubmissionMeta | null = null;
+  if (r.submission_meta_json && String(r.submission_meta_json).trim()) {
+    try {
+      const parsed = JSON.parse(String(r.submission_meta_json));
+      if (parsed && typeof parsed === 'object') {
+        submissionMeta = parsed as SubmissionMeta;
+      }
+    } catch {
+      submissionMeta = null;
+    }
+  }
+
   return {
     id: String(r.id),
     periodId: String(r.period_id),
@@ -161,6 +176,7 @@ function mapSubmission(r: Record<string, unknown>) {
     videoUrl: String(r.video_url || ''),
     evidenceKey: String(r.evidence_key || ''),
     evidenceMime: String(r.evidence_mime || ''),
+    submissionMeta,
     baseScore: Number(r.base_score),
     bonusScore: Number(r.bonus_score),
     totalScore: Number(r.total_score),
@@ -200,6 +216,8 @@ async function mapTask(db: DbAdapter, r: Record<string, unknown>) {
     submissionMethod: String(r.submission_method),
     deadline: String(r.deadline),
     requiresVerification: Boolean(r.requires_verification),
+    requireMurojaahDetail: Boolean(r.require_murojaah_detail),
+    requireQuranLog: Boolean(r.require_quran_log),
     isActive: Boolean(r.is_active),
     sortOrder: Number(r.sort_order),
     createdAt: String(r.created_at),
@@ -380,7 +398,7 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       'SELECT * FROM classes WHERE is_active = 1 ORDER BY sort_order ASC, name ASC',
     );
     const students = await db.all<Record<string, unknown>>(
-      `SELECT s.id, s.full_name, s.class_id, c.name AS class_name, s.is_manual_entry, s.is_active, s.created_at
+      `SELECT s.id, s.full_name, s.class_id, c.name AS class_name, s.parent_phone1, s.parent_phone2, s.is_manual_entry, s.is_active, s.created_at
        FROM students s
        JOIN classes c ON c.id = s.class_id
        WHERE s.is_active = 1 AND c.is_active = 1
@@ -404,6 +422,9 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
         fullName: String(s.full_name),
         classId: String(s.class_id),
         className: String(s.class_name),
+        hasPhoneRegistered: Boolean(
+          String(s.parent_phone1 || '').trim() || String(s.parent_phone2 || '').trim(),
+        ),
         isManualEntry: Boolean(s.is_manual_entry),
         isActive: Boolean(s.is_active),
         createdAt: String(s.created_at),
@@ -495,11 +516,20 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
   // PARENT SIMPLE LOGIN & SESSION-SCOPED JOURNAL
   // ---------------------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/parent/login') {
-    const { studentId, manualName, classId } = await readJsonBody<{
+    const { studentId, manualName, classId, phoneNumber } = await readJsonBody<{
       studentId?: string;
       manualName?: string;
       classId?: string;
+      phoneNumber?: string;
     }>(req);
+
+    const cleanPhone = normalizePhoneNumber(phoneNumber);
+    if (!cleanPhone || cleanPhone.length < 8 || cleanPhone.length > 15) {
+      return jsonResponse(
+        { error: 'Silakan masukkan Nomor HP orang tua/wali yang valid (minimal 8 digit).' },
+        400,
+      );
+    }
 
     const settings = await getSettingsRow(db);
     const activePeriod = await getActivePeriod(db);
@@ -515,6 +545,23 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       );
       if (!studentRow) {
         return jsonResponse({ error: 'Data santri tidak ditemukan atau tidak aktif.' }, 404);
+      }
+
+      const regPhone1 = String(studentRow.parent_phone1 || '').trim();
+      const regPhone2 = String(studentRow.parent_phone2 || '').trim();
+      if (regPhone1 || regPhone2) {
+        if (!phonesMatch(cleanPhone, regPhone1, regPhone2)) {
+          return jsonResponse(
+            {
+              error:
+                "Nomor HP tidak sesuai dengan data orang tua/wali santri ini. Periksa kembali nomor atau hubungi admin ma'had.",
+            },
+            401,
+          );
+        }
+      } else {
+        await db.run('UPDATE students SET parent_phone1 = ? WHERE id = ?', cleanPhone, studentId);
+        studentRow.parent_phone1 = cleanPhone;
       }
     } else if (manualName && typeof manualName === 'string') {
       if (!settings.allowManualName) {
@@ -541,19 +588,38 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
         return jsonResponse({ error: 'Kelas yang dipilih tidak tersedia.' }, 404);
       }
 
-      const existing = await db.get<{ id: string }>(
-        'SELECT id FROM students WHERE LOWER(full_name) = LOWER(?) AND class_id = ?',
+      const existing = await db.get<{ id: string; parent_phone1: string; parent_phone2: string }>(
+        'SELECT id, parent_phone1, parent_phone2 FROM students WHERE LOWER(full_name) = LOWER(?) AND class_id = ?',
         cleanName,
         cls.id,
       );
 
+      if (existing) {
+        const reg1 = String(existing.parent_phone1 || '').trim();
+        const reg2 = String(existing.parent_phone2 || '').trim();
+        if (reg1 || reg2) {
+          if (!phonesMatch(cleanPhone, reg1, reg2)) {
+            return jsonResponse(
+              {
+                error:
+                  "Santri sudah terdaftar dan nomor HP tidak sesuai dengan data orang tua/wali. Silakan periksa kembali atau hubungi admin ma'had.",
+              },
+              401,
+            );
+          }
+        } else {
+          await db.run('UPDATE students SET parent_phone1 = ? WHERE id = ?', cleanPhone, existing.id);
+        }
+      }
+
       const targetId = existing ? existing.id : newId('stu');
       if (!existing) {
         await db.run(
-          'INSERT INTO students (id, full_name, class_id, is_manual_entry, is_active, created_at) VALUES (?, ?, ?, 1, 1, ?)',
+          'INSERT INTO students (id, full_name, class_id, parent_phone1, is_manual_entry, is_active, created_at) VALUES (?, ?, ?, ?, 1, 1, ?)',
           targetId,
           cleanName,
           cls.id,
+          cleanPhone,
           new Date().toISOString(),
         );
       }
@@ -834,15 +900,23 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     if (authRes instanceof Response) return authRes;
     const session = authRes;
 
-    const { taskId, realizationValue, textResponse, videoUrl, evidenceKey, evidenceMime } =
-      await readJsonBody<{
-        taskId?: string;
-        realizationValue?: number;
-        textResponse?: string;
-        videoUrl?: string;
-        evidenceKey?: string;
-        evidenceMime?: string;
-      }>(req);
+    const {
+      taskId,
+      realizationValue,
+      textResponse,
+      videoUrl,
+      evidenceKey,
+      evidenceMime,
+      submissionMeta,
+    } = await readJsonBody<{
+      taskId?: string;
+      realizationValue?: number;
+      textResponse?: string;
+      videoUrl?: string;
+      evidenceKey?: string;
+      evidenceMime?: string;
+      submissionMeta?: SubmissionMeta | null;
+    }>(req);
 
     if (!taskId || typeof taskId !== 'string') {
       return jsonResponse({ error: 'ID tugas tidak valid.' }, 400);
@@ -907,6 +981,81 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       );
     }
 
+    const cleanMeta: SubmissionMeta = {};
+    if (Boolean(taskRow.require_murojaah_detail)) {
+      const mStart = String(submissionMeta?.murojaahStart ?? '').trim().slice(0, 80);
+      const mEnd = String(submissionMeta?.murojaahEnd ?? '').trim().slice(0, 80);
+      if (!mStart || !mEnd) {
+        return jsonResponse(
+          {
+            error: `Mohon isi bagian awal dan akhir yang dimurojaah (${String(taskRow.target_unit || 'Bagian')}).`,
+          },
+          400,
+        );
+      }
+      cleanMeta.murojaahStart = mStart;
+      cleanMeta.murojaahEnd = mEnd;
+    }
+
+    if (Boolean(taskRow.require_quran_log)) {
+      const startSurahNum = Number(submissionMeta?.quranStartSurah || 0);
+      const endSurahNum = Number(submissionMeta?.quranEndSurah || 0);
+      const startAyahNum = Math.floor(Number(submissionMeta?.quranStartAyah || 0));
+      const endAyahNum = Math.floor(Number(submissionMeta?.quranEndAyah || 0));
+
+      const startSurah = getQuranSurah(startSurahNum);
+      const endSurah = getQuranSurah(endSurahNum);
+      if (!startSurah || !endSurah) {
+        return jsonResponse(
+          { error: "Mohon pilih nama surat awal dan surat akhir murojaah Al-Qur'an." },
+          400,
+        );
+      }
+      if (
+        !Number.isFinite(startAyahNum) ||
+        startAyahNum < 1 ||
+        startAyahNum > startSurah.totalAyahs
+      ) {
+        return jsonResponse(
+          {
+            error: `Ayat awal harus antara 1 s.d. ${startSurah.totalAyahs} untuk surat ${startSurah.name}.`,
+          },
+          400,
+        );
+      }
+      if (
+        !Number.isFinite(endAyahNum) ||
+        endAyahNum < 1 ||
+        endAyahNum > endSurah.totalAyahs
+      ) {
+        return jsonResponse(
+          {
+            error: `Ayat akhir harus antara 1 s.d. ${endSurah.totalAyahs} untuk surat ${endSurah.name}.`,
+          },
+          400,
+        );
+      }
+      if (
+        endSurah.number < startSurah.number ||
+        (endSurah.number === startSurah.number && endAyahNum < startAyahNum)
+      ) {
+        return jsonResponse(
+          { error: 'Surat dan ayat akhir murojaah tidak boleh lebih awal dari surat dan ayat awal.' },
+          400,
+        );
+      }
+
+      cleanMeta.quranStartSurah = startSurah.number;
+      cleanMeta.quranStartSurahName = startSurah.name;
+      cleanMeta.quranStartAyah = startAyahNum;
+      cleanMeta.quranEndSurah = endSurah.number;
+      cleanMeta.quranEndSurahName = endSurah.name;
+      cleanMeta.quranEndAyah = endAyahNum;
+    }
+
+    const submissionMetaJson =
+      Object.keys(cleanMeta).length > 0 ? JSON.stringify(cleanMeta) : '';
+
     let cleanEvidenceKey = '';
     let cleanEvidenceMime = '';
     if (typeof evidenceKey === 'string' && evidenceKey.trim().length > 0) {
@@ -948,7 +1097,7 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       await db.run(
         `UPDATE task_submissions
          SET target_value = ?, realization_value = ?, text_response = ?, video_url = ?,
-             evidence_key = ?, evidence_mime = ?, verification_status = ?, updated_at = ?
+             evidence_key = ?, evidence_mime = ?, submission_meta_json = ?, verification_status = ?, updated_at = ?
          WHERE id = ?`,
         Number(taskRow.min_target),
         realNum,
@@ -956,6 +1105,7 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
         cleanVideoUrl,
         cleanEvidenceKey || String(existing.evidence_key || ''),
         cleanEvidenceMime || String(existing.evidence_mime || ''),
+        submissionMetaJson,
         verificationStatus,
         now,
         subId,
@@ -976,9 +1126,9 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       await db.run(
         `INSERT INTO task_submissions (
           id, period_id, task_id, student_id, class_id, target_value, realization_value,
-          text_response, video_url, evidence_key, evidence_mime, base_score, bonus_score, total_score,
+          text_response, video_url, evidence_key, evidence_mime, submission_meta_json, base_score, bonus_score, total_score,
           verification_status, admin_note, submitted_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, '', ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, '', ?, ?)`,
         subId,
         String(taskRow.period_id),
         taskId,
@@ -990,6 +1140,7 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
         cleanVideoUrl,
         cleanEvidenceKey,
         cleanEvidenceMime,
+        submissionMetaJson,
         verificationStatus,
         now,
         now,
@@ -1897,12 +2048,30 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
 
     const rows = await db.all<Record<string, unknown>>(sql, ...params);
     const filtered = rows
-      .filter((r) => (!search ? true : String(r.full_name).toLowerCase().includes(search)))
+      .filter((r) => {
+        if (!search) return true;
+        return (
+          String(r.full_name || '').toLowerCase().includes(search) ||
+          String(r.parent_name || '').toLowerCase().includes(search) ||
+          String(r.parent_phone1 || '').toLowerCase().includes(search) ||
+          String(r.parent_phone2 || '').toLowerCase().includes(search) ||
+          String(r.student_code || '').toLowerCase().includes(search) ||
+          String(r.halaqah || '').toLowerCase().includes(search)
+        );
+      })
       .map((s) => ({
         id: String(s.id),
         fullName: String(s.full_name),
         classId: String(s.class_id),
         className: String(s.class_name),
+        studentCode: String(s.student_code || ''),
+        parentName: String(s.parent_name || ''),
+        parentPhone1: String(s.parent_phone1 || ''),
+        parentPhone2: String(s.parent_phone2 || ''),
+        halaqah: String(s.halaqah || ''),
+        hasPhoneRegistered: Boolean(
+          String(s.parent_phone1 || '').trim() || String(s.parent_phone2 || '').trim(),
+        ),
         isManualEntry: Boolean(s.is_manual_entry),
         isActive: Boolean(s.is_active),
         createdAt: String(s.created_at),
@@ -1914,10 +2083,37 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
   if (method === 'POST' && pathname === '/api/admin/students') {
     const authRes = await requireAdmin();
     if (authRes instanceof Response) return authRes;
-    const { fullName, classId } = await readJsonBody<{ fullName?: string; classId?: string }>(req);
+    const {
+      fullName,
+      classId,
+      studentCode,
+      parentName,
+      parentPhone1,
+      parentPhone2,
+      halaqah,
+    } = await readJsonBody<{
+      fullName?: string;
+      classId?: string;
+      studentCode?: string;
+      parentName?: string;
+      parentPhone1?: string;
+      parentPhone2?: string;
+      halaqah?: string;
+    }>(req);
+
     if (!fullName?.trim() || !classId) {
       return jsonResponse({ error: 'Nama lengkap dan kelas wajib diisi.' }, 400);
     }
+
+    const cleanPhone1 = parentPhone1?.trim() ? normalizePhoneNumber(parentPhone1) : '';
+    const cleanPhone2 = parentPhone2?.trim() ? normalizePhoneNumber(parentPhone2) : '';
+    if (cleanPhone1 && (cleanPhone1.length < 8 || cleanPhone1.length > 15)) {
+      return jsonResponse({ error: 'Format Nomor HP 1 tidak valid (minimal 8 digit).' }, 400);
+    }
+    if (cleanPhone2 && (cleanPhone2.length < 8 || cleanPhone2.length > 15)) {
+      return jsonResponse({ error: 'Format Nomor HP 2 tidak valid (minimal 8 digit).' }, 400);
+    }
+
     const cls = await db.get<{ id: string; name: string }>(
       'SELECT id, name FROM classes WHERE id = ?',
       classId,
@@ -1935,11 +2131,23 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     }
     const id = newId('stu');
     const now = new Date().toISOString();
+    const cleanCode = (studentCode || '').trim();
+    const cleanParentName = (parentName || '').trim();
+    const cleanHalaqah = (halaqah || '').trim();
+
     await db.run(
-      'INSERT INTO students (id, full_name, class_id, is_manual_entry, is_active, created_at) VALUES (?, ?, ?, 0, 1, ?)',
+      `INSERT INTO students (
+        id, full_name, class_id, student_code, parent_name, parent_phone1, parent_phone2, halaqah,
+        is_manual_entry, is_active, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?)`,
       id,
       fullName.trim(),
       classId,
+      cleanCode,
+      cleanParentName,
+      cleanPhone1,
+      cleanPhone2,
+      cleanHalaqah,
       now,
     );
 
@@ -1953,6 +2161,12 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
           fullName: fullName.trim(),
           classId,
           className: cls.name,
+          studentCode: cleanCode,
+          parentName: cleanParentName,
+          parentPhone1: cleanPhone1,
+          parentPhone2: cleanPhone2,
+          halaqah: cleanHalaqah,
+          hasPhoneRegistered: Boolean(cleanPhone1 || cleanPhone2),
           isManualEntry: false,
           isActive: true,
           createdAt: now,
@@ -1966,15 +2180,10 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     const authRes = await requireAdmin();
     if (authRes instanceof Response) return authRes;
     const sampleRows = [
-      ['nama_lengkap', 'kelas'],
-      ['Ahmad Fauzan', 'Kelas 4 SD'],
-      ['Muhammad Zaid', 'Kelas 5 SD'],
-      ['Abdullah Firdaus', 'Kelas 6 SD'],
-      ['Abdurrahman', 'Kelas 7 SMP'],
-      ['Muhammad Ibrahim', 'Kelas 8 SMP'],
-      ['Ahmad Syafiq', 'Kelas 9 SMP'],
-      ['Muhammad Harits', 'Kelas 4 SD'],
-      ['Abdullah Fikri', 'Kelas 5 SD'],
+      ['nama_lengkap', 'kelas', 'no_hp1', 'no_hp2', 'nama_orang_tua', 'halaqah', 'kode_santri'],
+      ['Abdullah Al Fattah', 'Kelas 7', '08113645589', '082245524506', 'Pak Aries', 'Halaqah Ust Rido', 'SNT-024'],
+      ['Ahmad Nicholas Arkana Widyanto', 'Kelas 8', '082331482010', '', 'Pak Dani', 'Halaqah Ust Abdullah', 'SNT-009'],
+      ['Akhdan Naufal Nayif Daeng', 'Kelas 9', '082339414262', '', 'Pak Usman', 'Halaqah Ust Rido', 'SNT-001'],
     ];
     const csv = '\uFEFF' + sampleRows.map((r) => r.map(escapeCsvCell).join(',')).join('\r\n');
     return csvResponse(csv, 'template_santri_mahad_annama.csv');
@@ -1983,8 +2192,16 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
   if (method === 'GET' && pathname === '/api/admin/students/export-csv') {
     const authRes = await requireAdmin();
     if (authRes instanceof Response) return authRes;
-    const rows = await db.all<{ full_name: string; class_name: string }>(
-      `SELECT s.full_name, c.name AS class_name
+    const rows = await db.all<{
+      full_name: string;
+      class_name: string;
+      parent_phone1: string;
+      parent_phone2: string;
+      parent_name: string;
+      halaqah: string;
+      student_code: string;
+    }>(
+      `SELECT s.full_name, c.name AS class_name, s.parent_phone1, s.parent_phone2, s.parent_name, s.halaqah, s.student_code
        FROM students s
        JOIN classes c ON c.id = s.class_id
        WHERE s.is_active = 1
@@ -1992,7 +2209,18 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     );
     const csv =
       '\uFEFF' +
-      [['nama_lengkap', 'kelas'], ...rows.map((r) => [r.full_name, r.class_name])]
+      [
+        ['nama_lengkap', 'kelas', 'no_hp1', 'no_hp2', 'nama_orang_tua', 'halaqah', 'kode_santri'],
+        ...rows.map((r) => [
+          r.full_name,
+          r.class_name,
+          r.parent_phone1 || '',
+          r.parent_phone2 || '',
+          r.parent_name || '',
+          r.halaqah || '',
+          r.student_code || '',
+        ]),
+      ]
         .map((r) => r.map(escapeCsvCell).join(','))
         .join('\r\n');
     return csvResponse(csv, 'data_santri_mahad_annama.csv');
@@ -2020,26 +2248,50 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     }
 
     const headers = parsed[0].map((h) => h.toLowerCase().replace(/\s+/g, '_'));
-    const nameIdx = headers.indexOf('nama_lengkap');
-    const classIdx = headers.indexOf('kelas');
+    const findHeader = (...keys: string[]) => {
+      for (const k of keys) {
+        const idx = headers.indexOf(k);
+        if (idx !== -1) return idx;
+      }
+      return -1;
+    };
+    const nameIdx = findHeader('nama_lengkap', 'nama');
+    const classIdx = findHeader('kelas');
+    const phone1Idx = findHeader('no_hp1', 'no_hp', 'hp1', 'telepon');
+    const phone2Idx = findHeader('no_hp2', 'hp2');
+    const parentNameIdx = findHeader('nama_orang_tua', 'orang_tua', 'wali');
+    const halaqahIdx = findHeader('halaqah');
+    const codeIdx = findHeader('kode_santri', 'id');
+    const roleIdx = findHeader('role');
 
     if (nameIdx === -1 || classIdx === -1) {
       return jsonResponse(
-        { error: 'Header CSV tidak sesuai. Pastikan terdapat kolom "nama_lengkap" dan "kelas".' },
+        {
+          error:
+            'Header CSV tidak sesuai. Pastikan terdapat kolom "nama_lengkap" (atau "nama") dan "kelas".',
+        },
         400,
       );
     }
 
     const classes = await db.all<{ id: string; name: string }>('SELECT id, name FROM classes');
     const classByName = new Map(classes.map((c) => [c.name.trim().toLowerCase(), c]));
-    const existingStudents = await db.all<{ id: string; full_name: string; class_id: string }>(
-      'SELECT id, full_name, class_id FROM students',
-    );
+    const existingStudents = await db.all<{
+      id: string;
+      full_name: string;
+      class_id: string;
+      student_code: string;
+    }>('SELECT id, full_name, class_id, student_code FROM students');
 
     const previewRows: Array<{
       rowNumber: number;
       fullName: string;
       className: string;
+      parentPhone1: string;
+      parentPhone2: string;
+      parentName: string;
+      halaqah: string;
+      studentCode: string;
       status: 'valid' | 'duplicate' | 'error';
       message: string;
       classId?: string;
@@ -2050,8 +2302,22 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
 
     for (let i = 1; i < parsed.length; i++) {
       const cols = parsed[i];
+      if (roleIdx !== -1) {
+        const rowRole = (cols[roleIdx] || '').trim().toLowerCase();
+        if (rowRole && rowRole !== 'siswa' && rowRole !== 'santri') {
+          continue;
+        }
+      }
+
       const fullName = (cols[nameIdx] || '').trim();
       const className = (cols[classIdx] || '').trim();
+      const rawPhone1 = phone1Idx !== -1 ? (cols[phone1Idx] || '').trim() : '';
+      const rawPhone2 = phone2Idx !== -1 ? (cols[phone2Idx] || '').trim() : '';
+      const parentPhone1 = rawPhone1 ? normalizePhoneNumber(rawPhone1) : '';
+      const parentPhone2 = rawPhone2 ? normalizePhoneNumber(rawPhone2) : '';
+      const parentName = parentNameIdx !== -1 ? (cols[parentNameIdx] || '').trim() : '';
+      const halaqah = halaqahIdx !== -1 ? (cols[halaqahIdx] || '').trim() : '';
+      const studentCode = codeIdx !== -1 ? (cols[codeIdx] || '').trim() : '';
       const rowNumber = i + 1;
 
       if (!fullName || fullName.length < 2) {
@@ -2059,6 +2325,11 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
           rowNumber,
           fullName,
           className,
+          parentPhone1,
+          parentPhone2,
+          parentName,
+          halaqah,
+          studentCode,
           status: 'error',
           message: 'Nama lengkap kosong atau kurang dari 2 karakter.',
         });
@@ -2069,6 +2340,11 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
           rowNumber,
           fullName,
           className,
+          parentPhone1,
+          parentPhone2,
+          parentName,
+          halaqah,
+          studentCode,
           status: 'error',
           message: 'Kolom kelas tidak boleh kosong.',
         });
@@ -2081,6 +2357,11 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
           rowNumber,
           fullName,
           className,
+          parentPhone1,
+          parentPhone2,
+          parentName,
+          halaqah,
+          studentCode,
           status: 'error',
           message: `Kelas "${className}" belum terdaftar di Data Kelas.`,
         });
@@ -2093,6 +2374,11 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
           rowNumber,
           fullName,
           className: cls.name,
+          parentPhone1,
+          parentPhone2,
+          parentName,
+          halaqah,
+          studentCode,
           status: 'duplicate',
           message: 'Duplikat di dalam file CSV yang sama.',
           classId: cls.id,
@@ -2102,7 +2388,9 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       seenInFile.add(fileKey);
 
       const dupExisting = existingStudents.find(
-        (s) => s.full_name.toLowerCase() === fullName.toLowerCase(),
+        (s) =>
+          (studentCode && s.student_code && s.student_code.toLowerCase() === studentCode.toLowerCase()) ||
+          s.full_name.toLowerCase() === fullName.toLowerCase(),
       );
 
       if (dupExisting) {
@@ -2110,6 +2398,11 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
           rowNumber,
           fullName,
           className: cls.name,
+          parentPhone1,
+          parentPhone2,
+          parentName,
+          halaqah,
+          studentCode,
           status: 'duplicate',
           message: 'Santri sudah terdaftar di database.',
           classId: cls.id,
@@ -2120,6 +2413,11 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
           rowNumber,
           fullName,
           className: cls.name,
+          parentPhone1,
+          parentPhone2,
+          parentName,
+          halaqah,
+          studentCode,
           status: 'valid',
           message: 'Siap diimpor.',
           classId: cls.id,
@@ -2164,9 +2462,27 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       if (row.status === 'duplicate') {
         if (strategy === 'update' && row.existingId && row.classId) {
           await db.run(
-            'UPDATE students SET full_name = ?, class_id = ?, is_active = 1 WHERE id = ?',
+            `UPDATE students
+             SET full_name = ?, class_id = ?,
+                 student_code = CASE WHEN ? != '' THEN ? ELSE student_code END,
+                 parent_name = CASE WHEN ? != '' THEN ? ELSE parent_name END,
+                 parent_phone1 = CASE WHEN ? != '' THEN ? ELSE parent_phone1 END,
+                 parent_phone2 = CASE WHEN ? != '' THEN ? ELSE parent_phone2 END,
+                 halaqah = CASE WHEN ? != '' THEN ? ELSE halaqah END,
+                 is_active = 1
+             WHERE id = ?`,
             row.fullName,
             row.classId,
+            row.studentCode,
+            row.studentCode,
+            row.parentName,
+            row.parentName,
+            row.parentPhone1,
+            row.parentPhone1,
+            row.parentPhone2,
+            row.parentPhone2,
+            row.halaqah,
+            row.halaqah,
             row.existingId,
           );
           updatedCount += 1;
@@ -2177,10 +2493,18 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       }
       if (row.status === 'valid' && row.classId) {
         await db.run(
-          'INSERT INTO students (id, full_name, class_id, is_manual_entry, is_active, created_at) VALUES (?, ?, ?, 0, 1, ?)',
+          `INSERT INTO students (
+            id, full_name, class_id, student_code, parent_name, parent_phone1, parent_phone2, halaqah,
+            is_manual_entry, is_active, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?)`,
           newId('stu'),
           row.fullName,
           row.classId,
+          row.studentCode,
+          row.parentName,
+          row.parentPhone1,
+          row.parentPhone2,
+          row.halaqah,
           now,
         );
         importedCount += 1;
@@ -2306,18 +2630,76 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     const authRes = await requireAdmin();
     if (authRes instanceof Response) return authRes;
     const id = decodeURIComponent(studentIdMatch[1]);
-    const { fullName, classId, isActive } = await readJsonBody<{
+    const existing = await db.get<Record<string, unknown>>(
+      'SELECT * FROM students WHERE id = ?',
+      id,
+    );
+    if (!existing) {
+      return jsonResponse({ error: 'Data santri tidak ditemukan.' }, 404);
+    }
+
+    const {
+      fullName,
+      classId,
+      isActive,
+      studentCode,
+      parentName,
+      parentPhone1,
+      parentPhone2,
+      halaqah,
+    } = await readJsonBody<{
       fullName?: string;
       classId?: string;
       isActive?: boolean;
+      studentCode?: string;
+      parentName?: string;
+      parentPhone1?: string;
+      parentPhone2?: string;
+      halaqah?: string;
     }>(req);
+
     if (!fullName?.trim() || !classId) {
       return jsonResponse({ error: 'Nama lengkap dan kelas wajib diisi.' }, 400);
     }
+
+    const nextPhone1 =
+      parentPhone1 !== undefined
+        ? parentPhone1.trim()
+          ? normalizePhoneNumber(parentPhone1)
+          : ''
+        : String(existing.parent_phone1 || '');
+    const nextPhone2 =
+      parentPhone2 !== undefined
+        ? parentPhone2.trim()
+          ? normalizePhoneNumber(parentPhone2)
+          : ''
+        : String(existing.parent_phone2 || '');
+
+    if (nextPhone1 && (nextPhone1.length < 8 || nextPhone1.length > 15)) {
+      return jsonResponse({ error: 'Format Nomor HP 1 tidak valid (minimal 8 digit).' }, 400);
+    }
+    if (nextPhone2 && (nextPhone2.length < 8 || nextPhone2.length > 15)) {
+      return jsonResponse({ error: 'Format Nomor HP 2 tidak valid (minimal 8 digit).' }, 400);
+    }
+
+    const nextCode =
+      studentCode !== undefined ? studentCode.trim() : String(existing.student_code || '');
+    const nextParentName =
+      parentName !== undefined ? parentName.trim() : String(existing.parent_name || '');
+    const nextHalaqah =
+      halaqah !== undefined ? halaqah.trim() : String(existing.halaqah || '');
+
     await db.run(
-      'UPDATE students SET full_name = ?, class_id = ?, is_active = ? WHERE id = ?',
+      `UPDATE students
+       SET full_name = ?, class_id = ?, student_code = ?, parent_name = ?, parent_phone1 = ?, parent_phone2 = ?, halaqah = ?, is_active = ?
+       WHERE id = ?`,
       fullName.trim(),
       classId,
+      nextCode,
+      nextParentName,
+      nextPhone1,
+      nextPhone2,
+      nextHalaqah,
       isActive === false ? 0 : 1,
       id,
     );
@@ -2340,24 +2722,43 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
   if (method === 'GET' && pathname === '/api/admin/tasks') {
     const authRes = await requireAdmin();
     if (authRes instanceof Response) return authRes;
-    const periodId = url.searchParams.get('periodId') || '';
-    const classId = url.searchParams.get('classId') || '';
+
+    const periodIds = Array.from(
+      new Set(
+        [
+          ...(url.searchParams.get('periodIds') || '').split(','),
+          url.searchParams.get('periodId') || '',
+        ]
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ),
+    );
+    const classIds = Array.from(
+      new Set(
+        [
+          ...(url.searchParams.get('classIds') || '').split(','),
+          url.searchParams.get('classId') || '',
+        ]
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ),
+    );
 
     let sql = 'SELECT DISTINCT ht.* FROM holiday_tasks ht';
     const params: string[] = [];
-    if (classId) {
+    if (classIds.length > 0) {
       sql += ' JOIN task_class_assignments tca ON tca.task_id = ht.id';
     }
     sql += ' WHERE 1=1';
-    if (periodId) {
-      sql += ' AND ht.period_id = ?';
-      params.push(periodId);
+    if (periodIds.length > 0) {
+      sql += ` AND ht.period_id IN (${periodIds.map(() => '?').join(',')})`;
+      params.push(...periodIds);
     }
-    if (classId) {
-      sql += ' AND tca.class_id = ?';
-      params.push(classId);
+    if (classIds.length > 0) {
+      sql += ` AND tca.class_id IN (${classIds.map(() => '?').join(',')})`;
+      params.push(...classIds);
     }
-    sql += ' ORDER BY ht.day_number ASC, ht.sort_order ASC';
+    sql += ' ORDER BY ht.task_date ASC, ht.day_number ASC, ht.sort_order ASC';
 
     const rows = await db.all<Record<string, unknown>>(sql, ...params);
     const tasks = [];
@@ -2442,6 +2843,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       deadlineOffsetDays,
       deadlineTime,
       requiresVerification,
+      requireMurojaahDetail,
+      requireQuranLog,
       isActive,
       sortOrder,
       assignedClassIds,
@@ -2461,6 +2864,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       deadlineOffsetDays?: number;
       deadlineTime?: string;
       requiresVerification?: boolean;
+      requireMurojaahDetail?: boolean;
+      requireQuranLog?: boolean;
       isActive?: boolean;
       sortOrder?: number;
       assignedClassIds?: string[];
@@ -2488,6 +2893,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     const cleanMinTarget = Math.max(1, Number(minTarget || 1));
     const cleanTargetUnit = targetUnit.trim();
     const cleanRequiresVerification = requiresVerification ? 1 : 0;
+    const cleanRequireMurojaahDetail = requireMurojaahDetail ? 1 : 0;
+    const cleanRequireQuranLog = requireQuranLog ? 1 : 0;
     const cleanIsActive = isActive === false ? 0 : 1;
     const cleanSortOrder = Number(sortOrder ?? 1);
     const vocabJson = JSON.stringify(Array.isArray(vocabularyList) ? vocabularyList : []);
@@ -2517,8 +2924,9 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
         sql: `INSERT INTO holiday_tasks (
           id, period_id, title, instructions, day_number, task_date,
           min_target, target_unit, submission_method, deadline,
-          requires_verification, is_active, sort_order, vocabulary_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          requires_verification, require_murojaah_detail, require_quran_log,
+          is_active, sort_order, vocabulary_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         params: [
           id,
           periodId,
@@ -2531,6 +2939,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
           subMethod,
           entryDeadline,
           cleanRequiresVerification,
+          cleanRequireMurojaahDetail,
+          cleanRequireQuranLog,
           cleanIsActive,
           cleanSortOrder,
           vocabJson,
@@ -2628,8 +3038,9 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       `INSERT INTO holiday_tasks (
         id, period_id, title, instructions, day_number, task_date,
         min_target, target_unit, submission_method, deadline,
-        requires_verification, is_active, sort_order, vocabulary_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        requires_verification, require_murojaah_detail, require_quran_log,
+        is_active, sort_order, vocabulary_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       newTaskId,
       mapped.periodId,
       `${mapped.title} (Salinan)`,
@@ -2641,6 +3052,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       mapped.submissionMethod,
       mapped.deadline,
       mapped.requiresVerification ? 1 : 0,
+      mapped.requireMurojaahDetail ? 1 : 0,
+      mapped.requireQuranLog ? 1 : 0,
       mapped.isActive ? 1 : 0,
       mapped.sortOrder + 1,
       JSON.stringify(mapped.vocabularyList || []),
@@ -2725,6 +3138,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       deadlineOffsetDays,
       deadlineTime,
       requiresVerification,
+      requireMurojaahDetail,
+      requireQuranLog,
       isActive,
       sortOrder,
       assignedClassIds,
@@ -2744,6 +3159,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
       deadlineOffsetDays?: number;
       deadlineTime?: string;
       requiresVerification?: boolean;
+      requireMurojaahDetail?: boolean;
+      requireQuranLog?: boolean;
       isActive?: boolean;
       sortOrder?: number;
       assignedClassIds?: string[];
@@ -2767,6 +3184,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     const cleanMinTarget = Math.max(1, Number(minTarget || 1));
     const cleanTargetUnit = (targetUnit || 'Kali').trim();
     const cleanRequiresVerification = requiresVerification ? 1 : 0;
+    const cleanRequireMurojaahDetail = requireMurojaahDetail ? 1 : 0;
+    const cleanRequireQuranLog = requireQuranLog ? 1 : 0;
     const cleanIsActive = isActive === false ? 0 : 1;
     const cleanSortOrder = Number(sortOrder ?? 1);
     const vocabJson = JSON.stringify(Array.isArray(vocabularyList) ? vocabularyList : []);
@@ -2794,6 +3213,7 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
         sql: `UPDATE holiday_tasks
               SET title = ?, instructions = ?, day_number = ?, task_date = ?, min_target = ?,
                   target_unit = ?, submission_method = ?, deadline = ?, requires_verification = ?,
+                  require_murojaah_detail = ?, require_quran_log = ?,
                   is_active = ?, sort_order = ?, vocabulary_json = ?
               WHERE id = ?`,
         params: [
@@ -2813,6 +3233,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
             deadlineTime,
           ),
           cleanRequiresVerification,
+          cleanRequireMurojaahDetail,
+          cleanRequireQuranLog,
           cleanIsActive,
           cleanSortOrder,
           vocabJson,
@@ -2892,8 +3314,9 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
           sql: `INSERT INTO holiday_tasks (
             id, period_id, title, instructions, day_number, task_date,
             min_target, target_unit, submission_method, deadline,
-            requires_verification, is_active, sort_order, vocabulary_json, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            requires_verification, require_murojaah_detail, require_quran_log,
+            is_active, sort_order, vocabulary_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           params: [
             newTaskId,
             existing.period_id,
@@ -2913,6 +3336,8 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
               deadlineTime,
             ),
             cleanRequiresVerification,
+            cleanRequireMurojaahDetail,
+            cleanRequireQuranLog,
             cleanIsActive,
             cleanSortOrder,
             vocabJson,
@@ -2970,6 +3395,230 @@ export async function handleApiRequest(req: Request, ctx: ApiEnvContext): Promis
     await db.run('DELETE FROM holiday_tasks WHERE id = ?', id);
     await recalculateAllForPeriod(db, row.period_id);
     return jsonResponse({ ok: true });
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/tasks/bulk-delete') {
+    const authRes = await requireAdmin();
+    if (authRes instanceof Response) return authRes;
+    const { taskIds } = await readJsonBody<{ taskIds?: string[] }>(req);
+    const uniqueIds = Array.from(
+      new Set(
+        (Array.isArray(taskIds) ? taskIds : [])
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim()),
+      ),
+    );
+    if (uniqueIds.length === 0) {
+      return jsonResponse({ error: 'Pilih minimal satu tugas terlebih dahulu.' }, 400);
+    }
+
+    const placeholders = uniqueIds.map(() => '?').join(',');
+    const existingRows = await db.all<{ id: string; period_id: string }>(
+      `SELECT id, period_id FROM holiday_tasks WHERE id IN (${placeholders})`,
+      ...uniqueIds,
+    );
+    if (existingRows.length === 0) {
+      return jsonResponse({ error: 'Tugas yang dipilih tidak ditemukan.' }, 404);
+    }
+
+    await db.batch(
+      existingRows.map((r) => ({
+        sql: 'DELETE FROM holiday_tasks WHERE id = ?',
+        params: [r.id],
+      })),
+    );
+
+    const affectedPeriods = Array.from(new Set(existingRows.map((r) => r.period_id)));
+    for (const pid of affectedPeriods) {
+      await recalculateAllForPeriod(db, pid);
+    }
+
+    return jsonResponse({ ok: true, deletedCount: existingRows.length });
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/tasks/bulk-update') {
+    const authRes = await requireAdmin();
+    if (authRes instanceof Response) return authRes;
+    const { taskIds, updates } = await readJsonBody<{
+      taskIds?: string[];
+      updates?: {
+        minTarget?: number;
+        targetUnit?: string;
+        submissionMethod?: string;
+        deadlineOffsetDays?: number;
+        deadlineTime?: string;
+        assignedClassIds?: string[];
+        isActive?: boolean;
+        requiresVerification?: boolean;
+        requireMurojaahDetail?: boolean;
+        requireQuranLog?: boolean;
+      };
+    }>(req);
+
+    const uniqueIds = Array.from(
+      new Set(
+        (Array.isArray(taskIds) ? taskIds : [])
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim()),
+      ),
+    );
+    if (uniqueIds.length === 0) {
+      return jsonResponse({ error: 'Pilih minimal satu tugas terlebih dahulu.' }, 400);
+    }
+    if (!updates || typeof updates !== 'object') {
+      return jsonResponse({ error: 'Tidak ada perubahan yang dikirim.' }, 400);
+    }
+
+    const placeholders = uniqueIds.map(() => '?').join(',');
+    const existingRows = await db.all<{
+      id: string;
+      period_id: string;
+      task_date: string;
+      deadline: string;
+    }>(
+      `SELECT id, period_id, task_date, deadline FROM holiday_tasks WHERE id IN (${placeholders})`,
+      ...uniqueIds,
+    );
+    if (existingRows.length === 0) {
+      return jsonResponse({ error: 'Tugas yang dipilih tidak ditemukan.' }, 404);
+    }
+
+    const hasMinTarget =
+      typeof updates.minTarget === 'number' && Number.isFinite(updates.minTarget);
+    const cleanMinTarget = hasMinTarget ? Math.max(1, Number(updates.minTarget)) : 1;
+    const hasTargetUnit =
+      typeof updates.targetUnit === 'string' && updates.targetUnit.trim().length > 0;
+    const cleanTargetUnit = hasTargetUnit ? updates.targetUnit!.trim() : '';
+    const hasMethod =
+      typeof updates.submissionMethod === 'string' &&
+      ['checklist', 'photo', 'voice_note', 'video_url', 'text'].includes(
+        updates.submissionMethod,
+      );
+    const hasDeadlineChange =
+      (typeof updates.deadlineOffsetDays === 'number' &&
+        Number.isFinite(updates.deadlineOffsetDays)) ||
+      (typeof updates.deadlineTime === 'string' && updates.deadlineTime.trim().length > 0);
+    const hasIsActive = typeof updates.isActive === 'boolean';
+    const hasRequiresVerification = typeof updates.requiresVerification === 'boolean';
+    const hasRequireMurojaahDetail = typeof updates.requireMurojaahDetail === 'boolean';
+    const hasRequireQuranLog = typeof updates.requireQuranLog === 'boolean';
+    const hasClasses = Array.isArray(updates.assignedClassIds);
+
+    if (
+      !hasMinTarget &&
+      !hasTargetUnit &&
+      !hasMethod &&
+      !hasDeadlineChange &&
+      !hasIsActive &&
+      !hasRequiresVerification &&
+      !hasRequireMurojaahDetail &&
+      !hasRequireQuranLog &&
+      !hasClasses
+    ) {
+      return jsonResponse({ error: 'Pilih minimal satu bagian yang ingin diubah.' }, 400);
+    }
+
+    const classIds = hasClasses
+      ? Array.from(
+          new Set(
+            updates.assignedClassIds!.filter(
+              (cid): cid is string => typeof cid === 'string' && cid.trim().length > 0,
+            ),
+          ),
+        )
+      : [];
+
+    const now = new Date().toISOString();
+    const stmts: BatchStatement[] = [];
+
+    for (const row of existingRows) {
+      const setClauses: string[] = [];
+      const params: unknown[] = [];
+
+      if (hasMinTarget) {
+        setClauses.push('min_target = ?');
+        params.push(cleanMinTarget);
+      }
+      if (hasTargetUnit) {
+        setClauses.push('target_unit = ?');
+        params.push(cleanTargetUnit);
+      }
+      if (hasMethod) {
+        setClauses.push('submission_method = ?');
+        params.push(updates.submissionMethod);
+      }
+      if (hasDeadlineChange) {
+        const taskMs = Date.parse(`${row.task_date}T00:00:00Z`);
+        const dlMs = Date.parse(`${String(row.deadline).slice(0, 10)}T00:00:00Z`);
+        const currentOffset =
+          !Number.isNaN(taskMs) && !Number.isNaN(dlMs)
+            ? Math.max(0, Math.round((dlMs - taskMs) / 86400000))
+            : 0;
+        const nextOffset =
+          typeof updates.deadlineOffsetDays === 'number' &&
+          Number.isFinite(updates.deadlineOffsetDays)
+            ? Math.max(0, Math.min(90, Math.floor(updates.deadlineOffsetDays)))
+            : currentOffset;
+        const existingTime = String(row.deadline).includes('T')
+          ? String(row.deadline).split('T')[1]?.slice(0, 5) || '21:00'
+          : '21:00';
+        const nextTime =
+          typeof updates.deadlineTime === 'string' && updates.deadlineTime.trim()
+            ? updates.deadlineTime.trim()
+            : existingTime;
+        setClauses.push('deadline = ?');
+        params.push(
+          resolveTaskDeadline(row.task_date, undefined, row.task_date, 1, nextOffset, nextTime),
+        );
+      }
+      if (hasIsActive) {
+        setClauses.push('is_active = ?');
+        params.push(updates.isActive ? 1 : 0);
+      }
+      if (hasRequiresVerification) {
+        setClauses.push('requires_verification = ?');
+        params.push(updates.requiresVerification ? 1 : 0);
+      }
+      if (hasRequireMurojaahDetail) {
+        setClauses.push('require_murojaah_detail = ?');
+        params.push(updates.requireMurojaahDetail ? 1 : 0);
+      }
+      if (hasRequireQuranLog) {
+        setClauses.push('require_quran_log = ?');
+        params.push(updates.requireQuranLog ? 1 : 0);
+      }
+
+      if (setClauses.length > 0) {
+        stmts.push({
+          sql: `UPDATE holiday_tasks SET ${setClauses.join(', ')} WHERE id = ?`,
+          params: [...params, row.id],
+        });
+      }
+
+      if (hasClasses) {
+        stmts.push({
+          sql: 'DELETE FROM task_class_assignments WHERE task_id = ?',
+          params: [row.id],
+        });
+        for (const cid of classIds) {
+          stmts.push({
+            sql: 'INSERT OR IGNORE INTO task_class_assignments (id, task_id, class_id, created_at) VALUES (?, ?, ?, ?)',
+            params: [newId('tca'), row.id, cid, now],
+          });
+        }
+      }
+    }
+
+    if (stmts.length > 0) {
+      await db.batch(stmts);
+    }
+
+    const affectedPeriods = Array.from(new Set(existingRows.map((r) => r.period_id)));
+    for (const pid of affectedPeriods) {
+      await recalculateAllForPeriod(db, pid);
+    }
+
+    return jsonResponse({ ok: true, updatedCount: existingRows.length });
   }
 
   // ---------------------------------------------------------------------------

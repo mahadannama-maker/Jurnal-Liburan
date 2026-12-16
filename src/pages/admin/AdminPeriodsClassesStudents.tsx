@@ -7,6 +7,7 @@ import {
   Edit3,
   Eye,
   FileSpreadsheet,
+  Phone,
   Plus,
   Power,
   Search,
@@ -840,6 +841,12 @@ export function StudentsSection({
   const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
   const [fullName, setFullName] = useState('');
   const [classId, setClassId] = useState('');
+  const [studentCode, setStudentCode] = useState('');
+  const [parentName, setParentName] = useState('');
+  const [parentPhone1, setParentPhone1] = useState('');
+  const [parentPhone2, setParentPhone2] = useState('');
+  const [halaqah, setHalaqah] = useState('');
+  const [studentActive, setStudentActive] = useState(true);
   const [saving, setSaving] = useState(false);
 
   // Bulk selection & actions state
@@ -857,6 +864,9 @@ export function StudentsSection({
       rowNumber: number;
       fullName: string;
       className: string;
+      parentPhone1?: string;
+      parentPhone2?: string;
+      parentName?: string;
       status: 'valid' | 'duplicate' | 'error';
       message: string;
     }>;
@@ -876,7 +886,15 @@ export function StudentsSection({
 
   const filtered = students.filter((s) => {
     const matchClass = !filterClassId || s.classId === filterClassId;
-    const matchSearch = !search.trim() || s.fullName.toLowerCase().includes(search.trim().toLowerCase());
+    const q = search.trim().toLowerCase();
+    const matchSearch =
+      !q ||
+      s.fullName.toLowerCase().includes(q) ||
+      (s.parentName || '').toLowerCase().includes(q) ||
+      (s.parentPhone1 || '').toLowerCase().includes(q) ||
+      (s.parentPhone2 || '').toLowerCase().includes(q) ||
+      (s.studentCode || '').toLowerCase().includes(q) ||
+      (s.halaqah || '').toLowerCase().includes(q);
     return matchClass && matchSearch;
   });
 
@@ -905,6 +923,12 @@ export function StudentsSection({
     setEditing(null);
     setFullName('');
     setClassId(classes[0]?.id || '');
+    setStudentCode('');
+    setParentName('');
+    setParentPhone1('');
+    setParentPhone2('');
+    setHalaqah('');
+    setStudentActive(true);
     setModalOpen(true);
   }
 
@@ -912,6 +936,12 @@ export function StudentsSection({
     setEditing(s);
     setFullName(s.fullName);
     setClassId(s.classId);
+    setStudentCode(s.studentCode || '');
+    setParentName(s.parentName || '');
+    setParentPhone1(s.parentPhone1 || '');
+    setParentPhone2(s.parentPhone2 || '');
+    setHalaqah(s.halaqah || '');
+    setStudentActive(s.isActive);
     setModalOpen(true);
   }
 
@@ -923,14 +953,31 @@ export function StudentsSection({
         await apiFetch(`/api/admin/students/${editing.id}`, {
           method: 'PUT',
           authRole: 'admin',
-          body: JSON.stringify({ fullName, classId, isActive: true }),
+          body: JSON.stringify({
+            fullName,
+            classId,
+            studentCode,
+            parentName,
+            parentPhone1,
+            parentPhone2,
+            halaqah,
+            isActive: studentActive,
+          }),
         });
-        showToast('Data santri diperbarui.');
+        showToast('Data santri & nomor HP diperbarui.');
       } else {
         await apiFetch('/api/admin/students', {
           method: 'POST',
           authRole: 'admin',
-          body: JSON.stringify({ fullName, classId }),
+          body: JSON.stringify({
+            fullName,
+            classId,
+            studentCode,
+            parentName,
+            parentPhone1,
+            parentPhone2,
+            halaqah,
+          }),
         });
         showToast('Santri baru ditambahkan.');
       }
@@ -1119,7 +1166,7 @@ export function StudentsSection({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari nama santri..."
+            placeholder="Cari nama santri, orang tua, kode, atau nomor HP..."
             className="w-full h-11 rounded-xl border border-[#0B1F3A]/15 pl-9 pr-3 text-sm"
           />
         </div>
@@ -1211,9 +1258,10 @@ export function StudentsSection({
                     className="w-4 h-4 rounded border-[#0B1F3A]/30 text-[#2878B9] cursor-pointer align-middle"
                   />
                 </th>
-                <th className="py-3 px-4 w-14">No</th>
-                <th className="py-3 px-4">Nama Lengkap</th>
+                <th className="py-3 px-4 w-12">No</th>
+                <th className="py-3 px-4">Nama Santri</th>
                 <th className="py-3 px-4">Kelas</th>
+                <th className="py-3 px-4">Orang Tua &amp; Nomor HP</th>
                 <th className="py-3 px-4">Sumber Data</th>
                 <th className="py-3 px-4 text-right">Aksi</th>
               </tr>
@@ -1221,7 +1269,7 @@ export function StudentsSection({
             <tbody className="divide-y divide-[#0B1F3A]/8 text-sm">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-[#163B64]/70">
+                  <td colSpan={7} className="py-8 text-center text-[#163B64]/70">
                     Tidak ada data santri yang cocok.
                   </td>
                 </tr>
@@ -1231,7 +1279,11 @@ export function StudentsSection({
                   return (
                     <tr
                       key={s.id}
-                      className={isSelected ? 'bg-[#2878B9]/8 hover:bg-[#2878B9]/12' : 'hover:bg-[#F4F7FB]/70'}
+                      className={
+                        isSelected
+                          ? 'bg-[#2878B9]/8 hover:bg-[#2878B9]/12'
+                          : 'hover:bg-[#F4F7FB]/70'
+                      }
                     >
                       <td className="py-3 pl-4 pr-2">
                         <input
@@ -1245,11 +1297,46 @@ export function StudentsSection({
                       <td className="py-3 px-4 font-mono-num text-[#163B64]">{idx + 1}</td>
                       <td
                         onClick={() => toggleSelectRow(s.id)}
-                        className="py-3 px-4 font-semibold text-[#0B1F3A] cursor-pointer"
+                        className="py-3 px-4 cursor-pointer"
                       >
-                        {s.fullName}
+                        <div className="font-semibold text-[#0B1F3A] flex flex-wrap items-center gap-2">
+                          <span>{s.fullName}</span>
+                          {!s.isActive && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">
+                              Nonaktif
+                            </span>
+                          )}
+                        </div>
+                        {(s.studentCode || s.halaqah) && (
+                          <div className="text-[11px] text-[#163B64]/70 mt-0.5 flex flex-wrap gap-2">
+                            {s.studentCode && <span className="font-mono-num">{s.studentCode}</span>}
+                            {s.studentCode && s.halaqah && <span>·</span>}
+                            {s.halaqah && <span>{s.halaqah}</span>}
+                          </div>
+                        )}
                       </td>
-                      <td className="py-3 px-4 text-[#163B64]">{s.className}</td>
+                      <td className="py-3 px-4 text-[#163B64] whitespace-nowrap">{s.className}</td>
+                      <td className="py-3 px-4">
+                        <div className="text-xs font-semibold text-[#0B1F3A]">
+                          {s.parentName || <span className="text-[#163B64]/50 font-normal">Nama wali belum diisi</span>}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-mono-num text-[#163B64]">
+                          {s.parentPhone1 ? (
+                            <span className="inline-flex items-center gap-1">
+                              <Phone className="w-3 h-3 text-[#2878B9]" />
+                              <span>{s.parentPhone1}</span>
+                            </span>
+                          ) : null}
+                          {s.parentPhone2 && s.parentPhone2 !== s.parentPhone1 ? (
+                            <span className="text-[#163B64]/75">HP 2: {s.parentPhone2}</span>
+                          ) : null}
+                          {!s.parentPhone1 && !s.parentPhone2 && (
+                            <span className="text-[11px] font-sans text-amber-700">
+                              Belum ada No. HP
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="py-3 px-4 text-xs text-[#163B64]/75">
                         {s.isManualEntry ? 'Input Manual Orang Tua' : 'Master Admin'}
                       </td>
@@ -1285,9 +1372,9 @@ export function StudentsSection({
       {/* Add/Edit Student Modal */}
       <Modal
         open={modalOpen}
-        title={editing ? 'Edit Data Santri' : 'Tambah Santri Baru'}
+        title={editing ? 'Edit Data & Nomor HP Santri' : 'Tambah Santri Baru'}
         onClose={() => setModalOpen(false)}
-        maxWidthClass="max-w-md"
+        maxWidthClass="max-w-lg"
       >
         <form onSubmit={handleSaveStudent} className="space-y-4">
           <div>
@@ -1297,25 +1384,113 @@ export function StudentsSection({
               required
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
+              placeholder="Contoh: Abdullah Al Fattah"
               className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm"
             />
           </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">Kelas</label>
-            <select
-              required
-              value={classId}
-              onChange={(e) => setClassId(e.target.value)}
-              className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm bg-white"
-            >
-              <option value="">-- Pilih Kelas --</option>
-              {classes.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">Kelas</label>
+              <select
+                required
+                value={classId}
+                onChange={(e) => setClassId(e.target.value)}
+                className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm bg-white"
+              >
+                <option value="">-- Pilih Kelas --</option>
+                {classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">
+                Kode / ID Santri (Opsional)
+              </label>
+              <input
+                type="text"
+                value={studentCode}
+                onChange={(e) => setStudentCode(e.target.value)}
+                placeholder="Contoh: SNT-024"
+                className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm font-mono-num"
+              />
+            </div>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">
+                Nama Orang Tua / Wali
+              </label>
+              <input
+                type="text"
+                value={parentName}
+                onChange={(e) => setParentName(e.target.value)}
+                placeholder="Contoh: Pak Aries"
+                className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">
+                Halaqah (Opsional)
+              </label>
+              <input
+                type="text"
+                value={halaqah}
+                onChange={(e) => setHalaqah(e.target.value)}
+                placeholder="Contoh: Halaqah Ust Rido"
+                className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">
+                Nomor HP 1 (Utama)
+              </label>
+              <input
+                type="tel"
+                inputMode="tel"
+                value={parentPhone1}
+                onChange={(e) => setParentPhone1(e.target.value)}
+                placeholder="Contoh: 08113645589"
+                className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm font-mono-num"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0B1F3A] mb-1">
+                Nomor HP 2 (Cadangan)
+              </label>
+              <input
+                type="tel"
+                inputMode="tel"
+                value={parentPhone2}
+                onChange={(e) => setParentPhone2(e.target.value)}
+                placeholder="Opsional: 082245524506"
+                className="w-full h-11 rounded-xl border border-[#0B1F3A]/20 px-3 text-sm font-mono-num"
+              />
+            </div>
+          </div>
+          <p className="text-[11px] text-[#163B64]/70">
+            Orang tua dapat masuk ke jurnal ananda menggunakan salah satu dari Nomor HP 1 atau Nomor HP 2 di atas.
+          </p>
+
+          {editing && (
+            <label className="flex items-center gap-2 text-sm text-[#0B1F3A] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={studentActive}
+                onChange={(e) => setStudentActive(e.target.checked)}
+                className="w-4 h-4 rounded"
+              />
+              <span>Santri aktif (tampil di daftar login orang tua)</span>
+            </label>
+          )}
+
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
@@ -1339,7 +1514,7 @@ export function StudentsSection({
       <Modal
         open={csvModalOpen}
         title="Import Data Santri (CSV)"
-        subtitle="Format wajib: nama_lengkap,kelas"
+        subtitle="Format: nama_lengkap,kelas,no_hp1,no_hp2,nama_orang_tua,halaqah,kode_santri (mendukung format Super App CSV)"
         onClose={() => setCsvModalOpen(false)}
         maxWidthClass="max-w-3xl"
       >
@@ -1369,7 +1544,7 @@ export function StudentsSection({
               setCsvText(e.target.value);
               setPreviewData(null);
             }}
-            placeholder={`nama_lengkap,kelas\nAhmad Fauzan,Kelas 4 SD`}
+            placeholder={`nama_lengkap,kelas,no_hp1,no_hp2,nama_orang_tua\nAbdullah Al Fattah,Kelas 7,08113645589,082245524506,Pak Aries`}
             className="w-full rounded-xl border border-[#0B1F3A]/20 p-3 text-xs font-mono-num"
           />
 
@@ -1382,7 +1557,7 @@ export function StudentsSection({
                 className="h-9 rounded-lg border border-[#0B1F3A]/20 px-2.5 bg-white"
               >
                 <option value="skip">Lewati Data Duplikat</option>
-                <option value="update">Perbarui Kelas Santri</option>
+                <option value="update">Perbarui Kelas &amp; No. HP Santri</option>
               </select>
             </div>
 
@@ -1418,6 +1593,7 @@ export function StudentsSection({
                       <th className="py-2 px-3">Baris</th>
                       <th className="py-2 px-3">Nama Lengkap</th>
                       <th className="py-2 px-3">Kelas</th>
+                      <th className="py-2 px-3">No. HP 1 / HP 2</th>
                       <th className="py-2 px-3">Status Validasi</th>
                     </tr>
                   </thead>
@@ -1427,6 +1603,9 @@ export function StudentsSection({
                         <td className="py-2 px-3 font-mono-num">{r.rowNumber}</td>
                         <td className="py-2 px-3">{r.fullName || '-'}</td>
                         <td className="py-2 px-3">{r.className || '-'}</td>
+                        <td className="py-2 px-3 font-mono-num">
+                          {[r.parentPhone1, r.parentPhone2].filter(Boolean).join(' / ') || '-'}
+                        </td>
                         <td
                           className={`py-2 px-3 font-medium ${
                             r.status === 'error'

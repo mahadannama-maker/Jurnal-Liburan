@@ -34,6 +34,12 @@ export interface Student {
   fullName: string;
   classId: string;
   className: string;
+  studentCode?: string;
+  parentName?: string;
+  parentPhone1?: string;
+  parentPhone2?: string;
+  halaqah?: string;
+  hasPhoneRegistered?: boolean;
   isManualEntry: boolean;
   isActive: boolean;
   createdAt: string;
@@ -72,12 +78,25 @@ export interface HolidayTask {
   submissionMethod: SubmissionMethod;
   deadline: string;
   requiresVerification: boolean;
+  requireMurojaahDetail?: boolean;
+  requireQuranLog?: boolean;
   isActive: boolean;
   sortOrder: number;
   createdAt: string;
   assignedClassIds: string[];
   hadithDetails: TaskHadithDetail[];
   vocabularyList?: string[];
+}
+
+export interface SubmissionMeta {
+  murojaahStart?: string;
+  murojaahEnd?: string;
+  quranStartSurah?: number;
+  quranStartSurahName?: string;
+  quranStartAyah?: number;
+  quranEndSurah?: number;
+  quranEndSurahName?: string;
+  quranEndAyah?: number;
 }
 
 export interface TaskSubmission {
@@ -92,6 +111,7 @@ export interface TaskSubmission {
   videoUrl: string;
   evidenceKey: string;
   evidenceMime: string;
+  submissionMeta?: SubmissionMeta | null;
   baseScore: number;
   bonusScore: number;
   totalScore: number;

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, BookOpenCheck, RotateCcw, ShieldCheck, UserCheck } from 'lucide-react';
+import { ArrowRight, BookOpenCheck, Phone, RotateCcw, ShieldCheck, UserCheck } from 'lucide-react';
 import { apiFetch, setParentToken } from '../lib/api.ts';
 import type { AppSettings, ClassItem, HolidayPeriod, ParentSessionInfo, Student } from '../types/domain.ts';
 import { useToast } from '../components/Toast.tsx';
@@ -27,6 +27,7 @@ export function ParentLoginPage({
   const [selectedStudentId, setSelectedStudentId] = useState('');
   const [manualName, setManualName] = useState('');
   const [selectedClassId, setSelectedClassId] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const isManual = selectedStudentId === MANUAL_OPTION_VALUE;
@@ -51,6 +52,7 @@ export function ParentLoginPage({
     setSelectedStudentId('');
     setManualName('');
     setSelectedClassId('');
+    setPhoneNumber('');
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -70,11 +72,24 @@ export function ParentLoginPage({
       }
     }
 
+    const digitsOnly = phoneNumber.replace(/\D/g, '');
+    if (digitsOnly.length < 8) {
+      showToast('Silakan masukkan Nomor HP orang tua/wali yang valid (minimal 8 digit).', 'error');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const payload = isManual
-        ? { manualName: manualName.trim(), classId: selectedClassId }
-        : { studentId: selectedStudentId };
+        ? {
+            manualName: manualName.trim(),
+            classId: selectedClassId,
+            phoneNumber: phoneNumber.trim(),
+          }
+        : {
+            studentId: selectedStudentId,
+            phoneNumber: phoneNumber.trim(),
+          };
 
       const result = await apiFetch<ParentSessionInfo>('/api/parent/login', {
         method: 'POST',
@@ -180,7 +195,7 @@ export function ParentLoginPage({
           </div>
         </section>
 
-        {/* Right: Simple Parent Login Form */}
+        {/* Right: Parent Login Form with Phone Verification */}
         <section className="lg:col-span-6 bg-white rounded-3xl border border-[#0B1F3A]/10 p-6 sm:p-8 shadow-sm flex flex-col justify-center">
           <div className="flex items-center gap-3 mb-6">
             <div className="w-11 h-11 rounded-2xl bg-[#F4F7FB] text-[#2878B9] flex items-center justify-center shrink-0">
@@ -189,12 +204,12 @@ export function ParentLoginPage({
             <div>
               <h2 className="text-xl font-bold text-[#0B1F3A]">Masuk Jurnal Orang Tua</h2>
               <p className="text-xs sm:text-sm text-[#163B64]/75">
-                Pilih nama lengkap ananda dan kelas untuk mulai mengisi jurnal
+                Pilih nama ananda dan masukkan nomor HP orang tua yang terdaftar
               </p>
             </div>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-5">
+          <form onSubmit={handleSubmit} className="space-y-4">
             {/* 1. Nama Lengkap Ananda */}
             <div>
               <label
@@ -275,13 +290,41 @@ export function ParentLoginPage({
               )}
             </div>
 
+            {/* 3. Nomor HP Orang Tua / Wali */}
+            <div>
+              <label
+                htmlFor="parent-phone-input"
+                className="block text-sm font-semibold text-[#0B1F3A] mb-1.5"
+              >
+                3. Nomor HP Orang Tua / Wali
+              </label>
+              <div className="relative">
+                <Phone className="w-4 h-4 text-[#2878B9] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="parent-phone-input"
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  value={phoneNumber}
+                  onChange={(e) => setPhoneNumber(e.target.value)}
+                  placeholder="Contoh: 081234567890"
+                  className="w-full h-12 rounded-xl border border-[#0B1F3A]/20 pl-10 pr-3.5 text-sm font-mono-num text-[#0B1F3A] bg-white focus:outline-none focus:ring-2 focus:ring-[#2878B9]"
+                />
+              </div>
+              <p className="text-[11px] text-[#163B64]/70 mt-1.5 leading-relaxed">
+                {selectedStudent && !selectedStudent.hasPhoneRegistered
+                  ? 'Nomor HP santri ini belum tersimpan. Nomor yang Anda masukkan akan didaftarkan untuk verifikasi login berikutnya.'
+                  : "Masukkan salah satu nomor HP Ayah/Ibu/Wali yang terdaftar di ma'had."}
+              </p>
+            </div>
+
             <div className="pt-2 flex flex-col sm:flex-row gap-3">
               <button
                 type="submit"
                 disabled={submitting}
                 className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#0B1F3A] text-white text-sm font-semibold hover:bg-[#163B64] disabled:opacity-60 transition-colors cursor-pointer"
               >
-                <span>{submitting ? 'Memuat Jurnal...' : 'MASUK KE JURNAL'}</span>
+                <span>{submitting ? 'Memverifikasi...' : 'MASUK KE JURNAL'}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
 
@@ -297,7 +340,7 @@ export function ParentLoginPage({
           </form>
 
           <p className="text-xs text-[#163B64]/65 mt-6 pt-5 border-t border-[#0B1F3A]/8 leading-relaxed">
-            Sesi jurnal orang tua terlindungi secara terpisah di setiap perangkat. Bukti foto dan rekaman suara hanya dapat dilihat oleh akun santri bersangkutan dan admin ma&apos;had.
+            Akses jurnal dilindungi verifikasi nomor HP orang tua/wali yang terdaftar di ma&apos;had sehingga data, bukti foto, dan rekaman ananda tidak dapat dibuka oleh wali santri lain.
           </p>
         </section>
       </main>

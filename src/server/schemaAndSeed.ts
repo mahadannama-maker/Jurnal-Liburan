@@ -1,4 +1,5 @@
 import type { BatchStatement, DbAdapter } from './dbAdapter.ts';
+import { normalizePhoneNumber } from './phoneUtils.ts';
 import { recalculateAllPeriods } from './scoring.ts';
 import { newId } from './webCryptoAuth.ts';
 
@@ -44,10 +45,19 @@ const SCHEMA_STATEMENTS: string[] = [
     id TEXT PRIMARY KEY,
     full_name TEXT NOT NULL,
     class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
+    student_code TEXT NOT NULL DEFAULT '',
+    parent_name TEXT NOT NULL DEFAULT '',
+    parent_phone1 TEXT NOT NULL DEFAULT '',
+    parent_phone2 TEXT NOT NULL DEFAULT '',
+    halaqah TEXT NOT NULL DEFAULT '',
     is_manual_entry INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     UNIQUE (full_name, class_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS schema_migrations (
+    id TEXT PRIMARY KEY,
+    applied_at TEXT NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS holiday_periods (
     id TEXT PRIMARY KEY,
@@ -72,6 +82,8 @@ const SCHEMA_STATEMENTS: string[] = [
     submission_method TEXT NOT NULL DEFAULT 'checklist',
     deadline TEXT NOT NULL,
     requires_verification INTEGER NOT NULL DEFAULT 0,
+    require_murojaah_detail INTEGER NOT NULL DEFAULT 0,
+    require_quran_log INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1,
     sort_order INTEGER NOT NULL DEFAULT 1,
     vocabulary_json TEXT NOT NULL DEFAULT '[]',
@@ -104,6 +116,7 @@ const SCHEMA_STATEMENTS: string[] = [
     video_url TEXT NOT NULL DEFAULT '',
     evidence_key TEXT NOT NULL DEFAULT '',
     evidence_mime TEXT NOT NULL DEFAULT '',
+    submission_meta_json TEXT NOT NULL DEFAULT '',
     base_score REAL NOT NULL DEFAULT 0,
     bonus_score REAL NOT NULL DEFAULT 0,
     total_score REAL NOT NULL DEFAULT 0,
@@ -174,11 +187,49 @@ const initInFlight = new WeakMap<DbAdapter, Promise<void>>();
 async function runSchemaAndSeed(db: DbAdapter): Promise<void> {
   await db.batch(SCHEMA_STATEMENTS.map((sql) => ({ sql })));
 
-  // Safe migration for existing evidence_files table missing data_base64
+  // Safe migration for existing tables missing newer columns
   try {
-    const cols = await db.all<{ name: string }>('PRAGMA table_info(evidence_files)');
-    if (cols.length > 0 && !cols.some((c) => c.name === 'data_base64')) {
+    const evCols = await db.all<{ name: string }>('PRAGMA table_info(evidence_files)');
+    if (evCols.length > 0 && !evCols.some((c) => c.name === 'data_base64')) {
       await db.run("ALTER TABLE evidence_files ADD COLUMN data_base64 TEXT NOT NULL DEFAULT ''");
+    }
+
+    const taskCols = await db.all<{ name: string }>('PRAGMA table_info(holiday_tasks)');
+    if (taskCols.length > 0 && !taskCols.some((c) => c.name === 'require_murojaah_detail')) {
+      await db.run(
+        'ALTER TABLE holiday_tasks ADD COLUMN require_murojaah_detail INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (taskCols.length > 0 && !taskCols.some((c) => c.name === 'require_quran_log')) {
+      await db.run(
+        'ALTER TABLE holiday_tasks ADD COLUMN require_quran_log INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+
+    const subCols = await db.all<{ name: string }>('PRAGMA table_info(task_submissions)');
+    if (subCols.length > 0 && !subCols.some((c) => c.name === 'submission_meta_json')) {
+      await db.run(
+        "ALTER TABLE task_submissions ADD COLUMN submission_meta_json TEXT NOT NULL DEFAULT ''",
+      );
+    }
+
+    const studentCols = await db.all<{ name: string }>('PRAGMA table_info(students)');
+    if (studentCols.length > 0) {
+      if (!studentCols.some((c) => c.name === 'student_code')) {
+        await db.run("ALTER TABLE students ADD COLUMN student_code TEXT NOT NULL DEFAULT ''");
+      }
+      if (!studentCols.some((c) => c.name === 'parent_name')) {
+        await db.run("ALTER TABLE students ADD COLUMN parent_name TEXT NOT NULL DEFAULT ''");
+      }
+      if (!studentCols.some((c) => c.name === 'parent_phone1')) {
+        await db.run("ALTER TABLE students ADD COLUMN parent_phone1 TEXT NOT NULL DEFAULT ''");
+      }
+      if (!studentCols.some((c) => c.name === 'parent_phone2')) {
+        await db.run("ALTER TABLE students ADD COLUMN parent_phone2 TEXT NOT NULL DEFAULT ''");
+      }
+      if (!studentCols.some((c) => c.name === 'halaqah')) {
+        await db.run("ALTER TABLE students ADD COLUMN halaqah TEXT NOT NULL DEFAULT ''");
+      }
     }
   } catch {
     // ignore if unsupported or already present
@@ -186,6 +237,7 @@ async function runSchemaAndSeed(db: DbAdapter): Promise<void> {
 
   const row = await db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM classes');
   if (row && Number(row.cnt) > 0) {
+    await applyCsvStudentsMigration(db);
     return;
   }
 
@@ -619,6 +671,155 @@ async function runSchemaAndSeed(db: DbAdapter): Promise<void> {
   }
 
   await db.batch(seedStmts);
+  await applyCsvStudentsMigration(db);
+  await recalculateAllPeriods(db);
+}
+
+const CSV_STUDENTS_SEED: Array<{
+  code: string;
+  fullName: string;
+  halaqah: string;
+  phone1: string;
+  phone2: string;
+  className: string;
+  parentName: string;
+}> = [
+  { code: 'SNT-024', fullName: 'Abdullah Al Fattah', halaqah: 'Halaqah Ust Rido', phone1: '08113645589', phone2: '082245524506', className: 'Kelas 7', parentName: 'Pak Aries' },
+  { code: 'SNT-009', fullName: 'Ahmad Nicholas Arkana Widyanto', halaqah: 'Halaqah Ust Abdullah', phone1: '082331482010', phone2: '', className: 'Kelas 8', parentName: 'Pak Dani' },
+  { code: 'SNT-010', fullName: 'Ahsan Yusuf Damar Mustika', halaqah: 'Halaqah Ust Safara', phone1: '085259378800', phone2: '081335294978', className: 'Kelas 8', parentName: 'Bu Anindita' },
+  { code: 'SNT-001', fullName: 'Akhdan Naufal Nayif Daeng', halaqah: 'Halaqah Ust Rido', phone1: '082339414262', phone2: '', className: 'Kelas 9', parentName: 'Pak Usman' },
+  { code: 'SNT-011', fullName: 'Akhtar Shidqi Ardiona', halaqah: 'Halaqah Ust Umar', phone1: '081317787780 (Bunda)', phone2: '', className: 'Kelas 8', parentName: 'Pak Cahyo' },
+  { code: 'SNT-012', fullName: 'Akira Ahmad Deedat', halaqah: 'Halaqah Ust Abdullah', phone1: '082335364832', phone2: '082335364832', className: 'Kelas 8', parentName: 'Pak Kukuh Santoso' },
+  { code: 'SNT-002', fullName: 'Andromeda Asmara', halaqah: 'Halaqah Ust Safara', phone1: '085777897667', phone2: '085791811130', className: 'Kelas 9', parentName: 'Bu Ning Khotimah' },
+  { code: 'SNT-003', fullName: 'Daffa Sufyaan Kamiil', halaqah: 'Halaqah Ust Rido', phone1: '085706615069', phone2: '', className: 'Kelas 9', parentName: 'Bu Rita' },
+  { code: 'SNT-013', fullName: 'Fadhil Irsyad Muhammad', halaqah: 'Halaqah Ust Umar', phone1: '081332474893', phone2: '', className: 'Kelas 8', parentName: 'Pak Salahudin' },
+  { code: 'SNT-014', fullName: 'Faeyza Ahmad Barra A.Z.F', halaqah: 'Halaqah Ust Safara', phone1: '08986343935', phone2: '081217896419', className: 'Kelas 8', parentName: 'Pak Barokah' },
+  { code: 'SNT-004', fullName: 'Faeyza Alvian Djajasinga', halaqah: 'Halaqah Ust Safara', phone1: '08986343935', phone2: '081217896419', className: 'Kelas 9', parentName: 'Bu Novi' },
+  { code: 'SNT-005', fullName: 'Hans Ramadhan Tristian Parama', halaqah: 'Halaqah Ust Safara', phone1: '081333710208', phone2: '085236607919', className: 'Kelas 9', parentName: 'Bu Kurnia' },
+  { code: 'SNT-007', fullName: 'M. Syafiq Al Khawarismi', halaqah: 'Halaqah Ust Umar', phone1: '085755345517', phone2: '085646793369', className: 'Kelas 9', parentName: 'Pak Syaifudin' },
+  { code: 'SNT-015', fullName: 'Maher Hisyam Abdullah Alkatiri', halaqah: 'Halaqah Ust Abdullah', phone1: '081239502038', phone2: '081236788115', className: 'Kelas 8', parentName: 'Bu Rakhmi' },
+  { code: 'SNT-006', fullName: 'Muhammad', halaqah: 'Halaqah Ust Umar', phone1: '081259013248', phone2: '', className: 'Kelas 9', parentName: 'Bu Lusiana' },
+  { code: 'SNT-016', fullName: 'Muhammad Akhtar Al Ehsan', halaqah: 'Halaqah Ust Abdullah', phone1: '08139170204', phone2: '08139170204', className: 'Kelas 8', parentName: 'Pak Abdullah' },
+  { code: 'SNT-025', fullName: 'Muhammad Alzam Razky Al Ghafiqi', halaqah: 'Halaqah Ust Rido', phone1: '082277224614', phone2: '', className: 'Kelas 7', parentName: 'Pak Ismala' },
+  { code: 'SNT-017', fullName: 'Muhammad Athallah Sultansyah', halaqah: 'Halaqah Ust Umar', phone1: '0851-8465-9595', phone2: '0813-8797-343', className: 'Kelas 8', parentName: 'Bu Nilam' },
+  { code: 'SNT-018', fullName: 'Muhammad Azmi Fauzan Muhyiddin', halaqah: 'Halaqah Ust Abdullah', phone1: '087841345615', phone2: '', className: 'Kelas 8', parentName: 'Pak Farhan' },
+  { code: 'SNT-019', fullName: 'Muhammad Danish Naufal El Haq', halaqah: 'Halaqah Ust Umar', phone1: '085707802573', phone2: '085707802573', className: 'Kelas 8', parentName: 'Pak Dani' },
+  { code: 'SNT-020', fullName: 'Muhammad Gibran Athar Romadhon', halaqah: 'Halaqah Ust Umar', phone1: '085850406407', phone2: '', className: 'Kelas 8', parentName: 'Pak Akhirul Romadhon' },
+  { code: 'SNT-021', fullName: 'Muhammad Raziq Haidar', halaqah: 'Halaqah Ust Safara', phone1: '085258055015', phone2: '085334882516', className: 'Kelas 8', parentName: 'Pak Andi' },
+  { code: 'SNT-022', fullName: 'Rakha Ardiansyah', halaqah: 'Halaqah Ust Rido', phone1: '081235060675', phone2: '0877-3118-4910', className: 'Kelas 8', parentName: 'Pak Yusriel' },
+  { code: 'SNT-026', fullName: 'Raziq Hanan Fahrizal', halaqah: 'Halaqah Ust Rido', phone1: '08117740909', phone2: '08117740808 (ayah)', className: 'Kelas 7', parentName: 'Bu Binar' },
+  { code: 'SNT-008', fullName: 'Saif Kafeela Al Islam', halaqah: 'Halaqah Ust Safara', phone1: '081331211221', phone2: '', className: 'Kelas 9', parentName: 'Pak Endy' },
+  { code: 'SNT-023', fullName: 'Syauqi Arkan', halaqah: 'Halaqah Ust Abdullah', phone1: '081271461926', phone2: '081357312234', className: 'Kelas 8', parentName: 'Pak Edhi' },
+];
+
+async function applyCsvStudentsMigration(db: DbAdapter): Promise<void> {
+  const migrationId = 'seed_csv_students_20261216';
+  const applied = await db.get<{ id: string }>(
+    'SELECT id FROM schema_migrations WHERE id = ?',
+    migrationId,
+  );
+  if (applied) return;
+
+  const now = new Date().toISOString();
+  const existingClasses = await db.all<{ id: string; name: string; sort_order: number }>(
+    'SELECT id, name, sort_order FROM classes',
+  );
+  const classIdByLowerName = new Map<string, string>();
+  for (const c of existingClasses) {
+    classIdByLowerName.set(c.name.trim().toLowerCase(), c.id);
+  }
+
+  let nextSort =
+    existingClasses.reduce((mx, c) => Math.max(mx, Number(c.sort_order || 0)), 0) + 1;
+  const targetClasses = [
+    { defaultId: 'cls_7', name: 'Kelas 7', smpFallbackId: 'cls_7smp' },
+    { defaultId: 'cls_8', name: 'Kelas 8', smpFallbackId: 'cls_8smp' },
+    { defaultId: 'cls_9', name: 'Kelas 9', smpFallbackId: 'cls_9smp' },
+  ];
+
+  const stmts: BatchStatement[] = [];
+  const resolvedClassMap = new Map<string, string>();
+  const smpToCsvPairs: Array<{ smpId: string; csvId: string }> = [];
+
+  for (const tc of targetClasses) {
+    const existingId = classIdByLowerName.get(tc.name.toLowerCase());
+    if (existingId) {
+      resolvedClassMap.set(tc.name, existingId);
+      smpToCsvPairs.push({ smpId: tc.smpFallbackId, csvId: existingId });
+    } else {
+      stmts.push({
+        sql: 'INSERT OR IGNORE INTO classes (id, name, sort_order, is_active, created_at) VALUES (?, ?, ?, 1, ?)',
+        params: [tc.defaultId, tc.name, nextSort++, now],
+      });
+      resolvedClassMap.set(tc.name, tc.defaultId);
+      smpToCsvPairs.push({ smpId: tc.smpFallbackId, csvId: tc.defaultId });
+    }
+  }
+
+  const existingStudents = await db.all<{ id: string; full_name: string; student_code: string }>(
+    'SELECT id, full_name, student_code FROM students',
+  );
+  const studentByCode = new Map<string, string>();
+  const studentByLowerName = new Map<string, string>();
+  for (const s of existingStudents) {
+    if (s.student_code) studentByCode.set(s.student_code.trim().toLowerCase(), s.id);
+    studentByLowerName.set(s.full_name.trim().toLowerCase(), s.id);
+  }
+
+  for (const item of CSV_STUDENTS_SEED) {
+    const targetClassId = resolvedClassMap.get(item.className);
+    if (!targetClassId) continue;
+
+    const p1 = normalizePhoneNumber(item.phone1);
+    const p2 = normalizePhoneNumber(item.phone2);
+    const existingId =
+      studentByCode.get(item.code.toLowerCase()) ||
+      studentByLowerName.get(item.fullName.toLowerCase());
+
+    if (existingId) {
+      stmts.push({
+        sql: `UPDATE students
+              SET student_code = ?, parent_name = ?, parent_phone1 = ?, parent_phone2 = ?, halaqah = ?, is_active = 1
+              WHERE id = ?`,
+        params: [item.code, item.parentName, p1, p2, item.halaqah, existingId],
+      });
+    } else {
+      const stuId = `stu_${item.code.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+      stmts.push({
+        sql: `INSERT OR IGNORE INTO students (
+                id, full_name, class_id, student_code, parent_name, parent_phone1, parent_phone2, halaqah,
+                is_manual_entry, is_active, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?)`,
+        params: [stuId, item.fullName, targetClassId, item.code, item.parentName, p1, p2, item.halaqah, now],
+      });
+    }
+  }
+
+  // Link existing tasks that cover SMP classes to Kelas 7 / 8 / 9 so seeded tasks appear right away
+  const taskAssignments = await db.all<{ task_id: string; class_id: string }>(
+    'SELECT task_id, class_id FROM task_class_assignments',
+  );
+  const existingTaskSet = new Set(taskAssignments.map((ta) => `${ta.task_id}::${ta.class_id}`));
+  for (const pair of smpToCsvPairs) {
+    for (const ta of taskAssignments) {
+      if (ta.class_id === pair.smpId && !existingTaskSet.has(`${ta.task_id}::${pair.csvId}`)) {
+        stmts.push({
+          sql: 'INSERT OR IGNORE INTO task_class_assignments (id, task_id, class_id, created_at) VALUES (?, ?, ?, ?)',
+          params: [newId('tca'), ta.task_id, pair.csvId, now],
+        });
+        existingTaskSet.add(`${ta.task_id}::${pair.csvId}`);
+      }
+    }
+  }
+
+  stmts.push({
+    sql: 'INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)',
+    params: [migrationId, now],
+  });
+
+  if (stmts.length > 0) {
+    await db.batch(stmts);
+  }
   await recalculateAllPeriods(db);
 }
 

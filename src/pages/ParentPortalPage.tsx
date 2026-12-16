@@ -16,6 +16,7 @@ import { EvidenceCapture } from '../components/EvidenceCapture.tsx';
 import { LeaderboardView } from '../components/LeaderboardView.tsx';
 import { ProtectedMedia } from '../components/ProtectedMedia.tsx';
 import { useToast } from '../components/Toast.tsx';
+import { formatMurojaahSummary, formatQuranLogSummary } from '../data/quranSurahs.ts';
 import { apiFetch, setParentToken } from '../lib/api.ts';
 import type {
   ClassItem,
@@ -504,6 +505,25 @@ export function ParentPortalPage({ session, classes, onSwitchStudent }: ParentPo
                                     </p>
                                   </div>
                                 )}
+
+                                {submission?.submissionMeta &&
+                                  (formatMurojaahSummary(task, submission.submissionMeta) ||
+                                    formatQuranLogSummary(submission.submissionMeta)) && (
+                                    <div className="text-xs text-[#0B1F3A] bg-[#F4F7FB] rounded-xl px-3.5 py-2.5 space-y-1">
+                                      {formatMurojaahSummary(task, submission.submissionMeta) && (
+                                        <p>
+                                          <strong className="text-[#163B64]">Bagian Dimurojaah:</strong>{' '}
+                                          {formatMurojaahSummary(task, submission.submissionMeta)}
+                                        </p>
+                                      )}
+                                      {formatQuranLogSummary(submission.submissionMeta) && (
+                                        <p>
+                                          <strong className="text-[#163B64]">Catatan Al-Qur&apos;an:</strong>{' '}
+                                          {formatQuranLogSummary(submission.submissionMeta)}
+                                        </p>
+                                      )}
+                                    </div>
+                                  )}
 
                                 {submission?.adminNote && (
                                   <p className="text-xs text-[#163B64] bg-[#E6EEF7]/60 rounded-xl px-3.5 py-2">

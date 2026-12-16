@@ -1,21 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  Camera,
-  CheckCircle2,
-  ExternalLink,
-  Image as ImageIcon,
-  Loader2,
-  Mic,
-  Pause,
-  Play,
-  RotateCcw,
-  Send,
-  Square,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+import { BookOpen, Camera, CheckCircle2, ExternalLink, Image as ImageIcon, Loader2, Mic, Pause, Play, RotateCcw, Send, Square, Trash2, Upload } from 'lucide-react';
+import { getQuranSurah, QURAN_SURAHS } from '../data/quranSurahs.ts';
 import { apiFetch } from '../lib/api.ts';
-import type { AppSettings, HolidayTask, TaskSubmission } from '../types/domain.ts';
+import type { AppSettings, HolidayTask, SubmissionMeta, TaskSubmission } from '../types/domain.ts';
 import { ConfirmDialog } from './Modal.tsx';
 import { ProtectedMedia } from './ProtectedMedia.tsx';
 import { useToast } from './Toast.tsx';
@@ -92,6 +79,26 @@ export function EvidenceCapture({
   const [evidenceKey, setEvidenceKey] = useState<string>(submission?.evidenceKey || '');
   const [evidenceMime, setEvidenceMime] = useState<string>(submission?.evidenceMime || '');
 
+  // Murojaah manual range + Al-Qur'an log states
+  const [murojaahStart, setMurojaahStart] = useState<string>(
+    submission?.submissionMeta?.murojaahStart || '',
+  );
+  const [murojaahEnd, setMurojaahEnd] = useState<string>(
+    submission?.submissionMeta?.murojaahEnd || '',
+  );
+  const [quranStartSurah, setQuranStartSurah] = useState<number>(
+    submission?.submissionMeta?.quranStartSurah || 0,
+  );
+  const [quranStartAyah, setQuranStartAyah] = useState<number>(
+    submission?.submissionMeta?.quranStartAyah || 1,
+  );
+  const [quranEndSurah, setQuranEndSurah] = useState<number>(
+    submission?.submissionMeta?.quranEndSurah || 0,
+  );
+  const [quranEndAyah, setQuranEndAyah] = useState<number>(
+    submission?.submissionMeta?.quranEndAyah || 1,
+  );
+
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -112,6 +119,12 @@ export function EvidenceCapture({
     setVideoUrl(submission?.videoUrl || '');
     setEvidenceKey(submission?.evidenceKey || '');
     setEvidenceMime(submission?.evidenceMime || '');
+    setMurojaahStart(submission?.submissionMeta?.murojaahStart || '');
+    setMurojaahEnd(submission?.submissionMeta?.murojaahEnd || '');
+    setQuranStartSurah(submission?.submissionMeta?.quranStartSurah || 0);
+    setQuranStartAyah(submission?.submissionMeta?.quranStartAyah || 1);
+    setQuranEndSurah(submission?.submissionMeta?.quranEndSurah || 0);
+    setQuranEndAyah(submission?.submissionMeta?.quranEndAyah || 1);
   }, [submission, task.minTarget]);
 
   useEffect(() => {
@@ -275,6 +288,58 @@ export function EvidenceCapture({
       return;
     }
 
+    const submissionMeta: SubmissionMeta = {};
+    if (task.requireMurojaahDetail) {
+      if (!murojaahStart.trim() || !murojaahEnd.trim()) {
+        showToast(
+          `Mohon isi bagian awal dan akhir yang dimurojaah (${task.targetUnit}).`,
+          'error',
+        );
+        return;
+      }
+      submissionMeta.murojaahStart = murojaahStart.trim();
+      submissionMeta.murojaahEnd = murojaahEnd.trim();
+    }
+
+    if (task.requireQuranLog) {
+      const startSurahObj = getQuranSurah(quranStartSurah);
+      const endSurahObj = getQuranSurah(quranEndSurah);
+      if (!startSurahObj || !endSurahObj) {
+        showToast("Mohon pilih nama surat awal dan akhir murojaah Al-Qur'an.", 'error');
+        return;
+      }
+      if (quranStartAyah < 1 || quranStartAyah > startSurahObj.totalAyahs) {
+        showToast(
+          `Ayat awal surat ${startSurahObj.name} harus antara 1 s.d. ${startSurahObj.totalAyahs}.`,
+          'error',
+        );
+        return;
+      }
+      if (quranEndAyah < 1 || quranEndAyah > endSurahObj.totalAyahs) {
+        showToast(
+          `Ayat akhir surat ${endSurahObj.name} harus antara 1 s.d. ${endSurahObj.totalAyahs}.`,
+          'error',
+        );
+        return;
+      }
+      if (
+        endSurahObj.number < startSurahObj.number ||
+        (endSurahObj.number === startSurahObj.number && quranEndAyah < quranStartAyah)
+      ) {
+        showToast(
+          'Surat dan ayat akhir murojaah tidak boleh lebih awal dari surat dan ayat awal.',
+          'error',
+        );
+        return;
+      }
+      submissionMeta.quranStartSurah = startSurahObj.number;
+      submissionMeta.quranStartSurahName = startSurahObj.name;
+      submissionMeta.quranStartAyah = quranStartAyah;
+      submissionMeta.quranEndSurah = endSurahObj.number;
+      submissionMeta.quranEndSurahName = endSurahObj.name;
+      submissionMeta.quranEndAyah = quranEndAyah;
+    }
+
     setSaving(true);
     try {
       await apiFetch('/api/parent/submissions', {
@@ -287,6 +352,7 @@ export function EvidenceCapture({
           videoUrl,
           evidenceKey: finalKey,
           evidenceMime: finalMime,
+          submissionMeta: Object.keys(submissionMeta).length > 0 ? submissionMeta : null,
         }),
       });
       showToast('Pengumpulan tugas berhasil disimpan.');
@@ -310,6 +376,12 @@ export function EvidenceCapture({
       setEvidenceMime('');
       setTextResponse('');
       setVideoUrl('');
+      setMurojaahStart('');
+      setMurojaahEnd('');
+      setQuranStartSurah(0);
+      setQuranStartAyah(1);
+      setQuranEndSurah(0);
+      setQuranEndAyah(1);
       showToast('Pengumpulan tugas berhasil dihapus.', 'info');
       onSaved();
     } catch (err) {
@@ -319,6 +391,8 @@ export function EvidenceCapture({
     }
   }
 
+  const startSurahObj = getQuranSurah(quranStartSurah);
+  const endSurahObj = getQuranSurah(quranEndSurah);
   const exceedsTarget = realization > task.minTarget;
   const meetsTarget = realization >= task.minTarget;
 
@@ -367,6 +441,161 @@ export function EvidenceCapture({
           </button>
         </div>
       </div>
+
+      {/* Optional Manual Murojaah Portion Input (matches targetUnit) */}
+      {task.requireMurojaahDetail && (
+        <div className="bg-[#F4F7FB] rounded-xl p-3.5 border border-[#0B1F3A]/10 space-y-2.5">
+          <div className="flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-[#2878B9]" />
+            <span className="text-xs font-semibold text-[#0B1F3A]">
+              Bagian yang Dimurojaah ({task.targetUnit})
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-medium text-[#163B64] mb-1">
+                Dari {task.targetUnit} berapa
+              </label>
+              <input
+                type="text"
+                required
+                disabled={!canEdit}
+                value={murojaahStart}
+                onChange={(e) => setMurojaahStart(e.target.value)}
+                placeholder={`Misal: ${task.targetUnit} 1`}
+                className="w-full h-11 rounded-xl bg-white border border-[#0B1F3A]/15 px-3 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#2878B9] disabled:bg-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#163B64] mb-1">
+                Sampai {task.targetUnit} berapa
+              </label>
+              <input
+                type="text"
+                required
+                disabled={!canEdit}
+                value={murojaahEnd}
+                onChange={(e) => setMurojaahEnd(e.target.value)}
+                placeholder={`Misal: ${task.targetUnit} 5`}
+                className="w-full h-11 rounded-xl bg-white border border-[#0B1F3A]/15 px-3 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#2878B9] disabled:bg-slate-100"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Optional Al-Qur'an Surah & Ayah Range Log */}
+      {task.requireQuranLog && (
+        <div className="bg-[#F4F7FB] rounded-xl p-3.5 border border-[#0B1F3A]/10 space-y-3">
+          <div className="flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-[#2878B9]" />
+            <span className="text-xs font-semibold text-[#0B1F3A]">
+              Pencatatan Hafalan / Murojaah Al-Qur&apos;an
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Awal Murojaah */}
+            <div className="bg-white rounded-xl p-3 border border-[#0B1F3A]/10 space-y-2">
+              <span className="text-[11px] font-semibold text-[#2878B9] block">
+                Awal Murojaah
+              </span>
+              <div>
+                <label className="block text-[11px] font-medium text-[#163B64] mb-1">
+                  Nama Surat Awal
+                </label>
+                <select
+                  required
+                  disabled={!canEdit}
+                  value={quranStartSurah}
+                  onChange={(e) => {
+                    const num = Number(e.target.value);
+                    setQuranStartSurah(num);
+                    const s = getQuranSurah(num);
+                    if (s && quranStartAyah > s.totalAyahs) {
+                      setQuranStartAyah(s.totalAyahs);
+                    }
+                    if (quranEndSurah === 0 && num > 0) {
+                      setQuranEndSurah(num);
+                    }
+                  }}
+                  className="w-full h-10 rounded-lg border border-[#0B1F3A]/15 px-2.5 text-xs bg-white text-[#0B1F3A] disabled:bg-slate-100"
+                >
+                  <option value={0}>-- Pilih Nama Surat --</option>
+                  {QURAN_SURAHS.map((s) => (
+                    <option key={s.number} value={s.number}>
+                      {s.number}. {s.name} ({s.totalAyahs} ayat)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#163B64] mb-1">
+                  Ayat Awal {startSurahObj ? `(1 - ${startSurahObj.totalAyahs})` : ''}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={startSurahObj?.totalAyahs || 286}
+                  required
+                  disabled={!canEdit}
+                  value={quranStartAyah}
+                  onChange={(e) => setQuranStartAyah(Math.max(1, Number(e.target.value || 1)))}
+                  className="w-full h-10 rounded-lg border border-[#0B1F3A]/15 px-3 text-sm font-mono-num bg-white text-[#0B1F3A] disabled:bg-slate-100"
+                />
+              </div>
+            </div>
+
+            {/* Akhir Murojaah */}
+            <div className="bg-white rounded-xl p-3 border border-[#0B1F3A]/10 space-y-2">
+              <span className="text-[11px] font-semibold text-[#2878B9] block">
+                Akhir Murojaah
+              </span>
+              <div>
+                <label className="block text-[11px] font-medium text-[#163B64] mb-1">
+                  Nama Surat Akhir
+                </label>
+                <select
+                  required
+                  disabled={!canEdit}
+                  value={quranEndSurah}
+                  onChange={(e) => {
+                    const num = Number(e.target.value);
+                    setQuranEndSurah(num);
+                    const s = getQuranSurah(num);
+                    if (s && quranEndAyah > s.totalAyahs) {
+                      setQuranEndAyah(s.totalAyahs);
+                    }
+                  }}
+                  className="w-full h-10 rounded-lg border border-[#0B1F3A]/15 px-2.5 text-xs bg-white text-[#0B1F3A] disabled:bg-slate-100"
+                >
+                  <option value={0}>-- Pilih Nama Surat --</option>
+                  {QURAN_SURAHS.map((s) => (
+                    <option key={s.number} value={s.number}>
+                      {s.number}. {s.name} ({s.totalAyahs} ayat)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#163B64] mb-1">
+                  Ayat Akhir {endSurahObj ? `(1 - ${endSurahObj.totalAyahs})` : ''}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={endSurahObj?.totalAyahs || 286}
+                  required
+                  disabled={!canEdit}
+                  value={quranEndAyah}
+                  onChange={(e) => setQuranEndAyah(Math.max(1, Number(e.target.value || 1)))}
+                  className="w-full h-10 rounded-lg border border-[#0B1F3A]/15 px-3 text-sm font-mono-num bg-white text-[#0B1F3A] disabled:bg-slate-100"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Method-specific Evidence UI */}
       {task.submissionMethod === 'photo' && (

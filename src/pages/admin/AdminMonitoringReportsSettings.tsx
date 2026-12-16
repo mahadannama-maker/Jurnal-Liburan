@@ -12,6 +12,7 @@ import {
 import { Modal } from '../../components/Modal.tsx';
 import { ProtectedMedia } from '../../components/ProtectedMedia.tsx';
 import { useToast } from '../../components/Toast.tsx';
+import { formatMurojaahSummary, formatQuranLogSummary } from '../../data/quranSurahs.ts';
 import { apiFetch, downloadProtectedFile } from '../../lib/api.ts';
 import { exportMonitoringPdf } from '../../lib/pdfExport.ts';
 import type {
@@ -361,6 +362,23 @@ export function MonitoringSection({
                         Dikirim: {new Date(submission.submittedAt).toLocaleString('id-ID')} · Status:{' '}
                         {submission.verificationStatus}
                       </p>
+
+                      {submission.submissionMeta && (
+                        <div className="text-xs text-[#0B1F3A] bg-white rounded-lg p-2.5 border border-[#0B1F3A]/8 space-y-1">
+                          {formatMurojaahSummary(task, submission.submissionMeta) && (
+                            <p>
+                              <strong className="text-[#163B64]">Bagian Dimurojaah:</strong>{' '}
+                              {formatMurojaahSummary(task, submission.submissionMeta)}
+                            </p>
+                          )}
+                          {formatQuranLogSummary(submission.submissionMeta) && (
+                            <p>
+                              <strong className="text-[#163B64]">Catatan Al-Qur&apos;an:</strong>{' '}
+                              {formatQuranLogSummary(submission.submissionMeta)}
+                            </p>
+                          )}
+                        </div>
+                      )}
 
                       {submission.textResponse && (
                         <p className="text-xs text-[#0B1F3A] bg-white rounded-lg p-2.5 border border-[#0B1F3A]/8">
